@@ -1468,11 +1468,33 @@
     try {
       const j = await fetchJson({ action: "misDeptosFichables", empleado: currentUser,
         hash: currentHash, fecha: fechaDMY(new Date()) });
-      deptosFichables = (j.status === "ok" && j.records) ? j.records : [];
+      const recs = (j.status === "ok" && j.records) ? j.records : [];
+      const dow = new Date().getDay();
+      // Se arma como servicio con HORARIO PACTADO: starts (entrada) + finPactado
+      // (salida). Así calcularEstado marca "Tarde" en la entrada y
+      // calcularEstadoSalida marca la salida fuera de hora (ver fichar).
+      deptosFichables = recs.map(r => ({
+        nombre: r.nombre, dir: r.dir, codigo: r.codigo || "", depto: true,
+        finPactado: r.hasta || "",
+        horario: r.desde ? { texto: r.desde + (r.hasta ? "–" + r.hasta : ""), starts: { [dow]: r.desde } } : null
+      }));
     } catch (e) { deptosFichables = []; }
     if (document.getElementById("screen-home").style.display !== "none" && !selectedService) {
       renderServices();
     }
+  }
+
+  // Estado de la SALIDA contra la hora pactada de fin (solo deptos; "" si no aplica).
+  // Igual que la tardanza de entrada: tolerancia de TOLERANCIA_TARDE_MIN minutos.
+  function calcularEstadoSalida(servicio, now) {
+    const fin = servicio && servicio.finPactado;
+    if (!fin) return "";
+    const m = /^(\d{1,2}):(\d{2})/.exec(fin);
+    if (!m) return "";
+    const diff = (now.getHours() * 60 + now.getMinutes()) - (+m[1] * 60 + +m[2]);
+    if (diff < -TOLERANCIA_TARDE_MIN) return `Salida anticipada ${-diff} min`;
+    if (diff >  TOLERANCIA_TARDE_MIN) return `Salida tardía ${diff} min`;
+    return "A tiempo";
   }
 
   // Trae las coberturas activas de hoy y refresca la lista de servicios.
@@ -2086,6 +2108,7 @@
           <div class="s-nombre">${s.evento ? "🏗️ " : ""}${s.nombre}</div>
           <div class="s-dir">${s.custom ? "✍️ Escribís la dirección al fichar" : s.dir}</div>
           ${s.horario ? `<div class="s-dir" style="color:#4f46e5;font-weight:700;margin-top:2px;">🕐 ${s.horario.texto}</div>` : ""}
+          ${s.codigo ? `<div class="s-dir" style="color:#0a7d5a;font-weight:700;margin-top:2px;">🔑 Código de acceso: ${s.codigo}</div>` : ""}
           ${s.cobertura ? `<div class="s-dir" style="color:#0071A8;font-weight:700;margin-top:2px;">🔁 Cubriendo a ${s.titular} · hasta ${fechaConDia(s.hasta)}</div>` : ""}
           ${s.evento ? `<div class="s-dir" style="color:#ea580c;font-weight:700;margin-top:2px;">🏗️ Programado para hoy</div>` : ""}
         </div>
@@ -2118,9 +2141,9 @@
       btnE.disabled = btnS.disabled = true;
     } else {
       dirEl.style.display = "block";
-      dirEl.innerHTML = selectedService.dir + (selectedService.horario
-        ? `<br><span style="color:#4f46e5;font-weight:700;">🕐 ${selectedService.horario.texto}</span>`
-        : "");
+      dirEl.innerHTML = selectedService.dir
+        + (selectedService.horario ? `<br><span style="color:#4f46e5;font-weight:700;">🕐 ${selectedService.horario.texto}</span>` : "")
+        + (selectedService.codigo ? `<br><span style="color:#0a7d5a;font-weight:700;">🔑 Código de acceso: ${selectedService.codigo}</span>` : "");
       heWrap.style.display = "none";
       btnE.disabled = btnS.disabled = false;
     }
@@ -2149,14 +2172,14 @@
   // Devuelve una Promesa que resuelve al motivo (texto no vacío) o a null si
   // el empleado cancela. Bloquea "Registrar entrada" hasta que escriba algo.
   let motivoResolver = null;
-  function pedirMotivoTardanza(minTexto) {
+  function pedirMotivoTardanza(mensaje) {
     return new Promise(resolve => {
       motivoResolver = resolve;
       const txt = document.getElementById("modal-motivo-text");
       txt.value = "";
       document.getElementById("modal-motivo-ok").disabled = true;
       document.getElementById("modal-motivo-sub").textContent =
-        `Estás fichando la entrada ${minTexto} tarde. Para registrarla, contanos por qué.`;
+        mensaje + " Para registrarla, contanos por qué.";
       document.getElementById("modal-motivo").style.display = "flex";
       setTimeout(() => txt.focus(), 50);
     });
@@ -2209,19 +2232,24 @@
     }
 
     const now = new Date();
-    // La tardanza solo aplica a la Entrada (no a la Salida).
-    const estado = tipo === "Entrada" ? calcularEstado(selectedService, now) : "";
+    // Entrada: tardanza vs horario pactado. Salida: en los deptos se exige la hora
+    // pactada de fin (salida anticipada/tardía); en el resto, la salida no tiene estado.
+    const estado = tipo === "Entrada"
+      ? calcularEstado(selectedService, now)
+      : calcularEstadoSalida(selectedService, now);
 
-    // Si la entrada quedó marcada "Tarde", el empleado tiene que explicar el
-    // motivo SÍ o SÍ antes de fichar (cartel). Si cancela, no se ficha.
+    // Fichada fuera del horario pactado → motivo OBLIGATORIO (cartel). Si cancela,
+    // no se ficha. Aplica a entrada "Tarde" y a salida de depto fuera de hora.
     let motivo = "";
     if (estado.startsWith("Tarde")) {
-      motivo = await pedirMotivoTardanza(estado.replace("Tarde ", "").trim());
-      if (motivo === null) {           // canceló el cartel: no fichar
-        msgEl.className = "";
-        msgEl.textContent = "";
-        return;
-      }
+      motivo = await pedirMotivoTardanza(`Estás fichando la entrada ${estado.replace("Tarde ", "").trim()} tarde.`);
+      if (motivo === null) { msgEl.className = ""; msgEl.textContent = ""; return; }
+    } else if (estado.startsWith("Salida anticipada")) {
+      motivo = await pedirMotivoTardanza(`Estás fichando la salida ${estado.replace("Salida anticipada ", "").trim()} antes de la hora pactada.`);
+      if (motivo === null) { msgEl.className = ""; msgEl.textContent = ""; return; }
+    } else if (estado.startsWith("Salida tardía")) {
+      motivo = await pedirMotivoTardanza(`Estás fichando la salida ${estado.replace("Salida tardía ", "").trim()} después de la hora pactada.`);
+      if (motivo === null) { msgEl.className = ""; msgEl.textContent = ""; return; }
     }
 
     msgEl.className = "success";
@@ -2257,6 +2285,11 @@
         msgEl.className = "error";
         msgEl.style.color = "#b45309";
         msgEl.textContent = `⚠️ ${tipo} registrada en ${record.servicio} a las ${record.hora} — quedó marcada TARDE (${estado.replace("Tarde ", "")})`;
+      } else if (estado.startsWith("Salida anticipada") || estado.startsWith("Salida tardía")) {
+        // Salida de depto fuera de la hora pactada: se guarda con el motivo.
+        msgEl.className = "error";
+        msgEl.style.color = "#b45309";
+        msgEl.textContent = `⚠️ ${tipo} registrada en ${record.servicio} a las ${record.hora} — fuera de la hora pactada (${estado})`;
       } else if (json.extra > 0) {
         // Salida con tiempo extra detectado (queda pendiente de aprobación).
         msgEl.className = "";
@@ -5962,7 +5995,11 @@
           }).join("")}` : "";
         return header + botones + filasPend + filasHechas;
       }).join("");
-      return `<div class="hist-day"><div class="hist-day-label">🏢 ${e.nombre}</div>${deptos}</div>`;
+      // Código de acceso al edificio: visible para quienes trabajan (admin,
+      // supervisor, empleado de deptos), no para la clienta (ya lo conoce).
+      const codigoHtml = (e.codigo && clienteCtx.modo !== "cliente")
+        ? `<div class="hr-hora" style="color:#0a7d5a;font-weight:700;padding:2px 0 6px;">🔑 Código de acceso: ${e.codigo}</div>` : "";
+      return `<div class="hist-day"><div class="hist-day-label">🏢 ${e.nombre}</div>${codigoHtml}${deptos}</div>`;
     }).join("");
   }
 

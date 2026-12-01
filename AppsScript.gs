@@ -74,7 +74,7 @@ const EVENTO_TIPOS = ["Final de obra", "Suplencias de servicios fuera de TRAPO"]
 // (campo `cliente`). El cliente entra y ve SOLO sus edificios/deptos.
 const CLIENTES = ["Milagros Salim"];
 const CLIENTE_EDIFICIOS = [
-  { cliente: "Milagros Salim", nombre: "Ravignani 2314, Palermo",
+  { cliente: "Milagros Salim", nombre: "Ravignani 2314, Palermo", codigo: "1485",
     deptos: ["101", "102", "201", "202", "401", "402", "501", "502", "701"] }
 ];
 // Ítems de la checklist = el pedido de la clienta (qué quiere que hagamos).
@@ -3619,6 +3619,7 @@ function doGet(e) {
         return {
           nombre: e.nombre,
           cliente: e.cliente,
+          codigo: e.codigo || "",
           deptos: e.deptos.map(function (d) {
             const lista = (pend[e.nombre + "||" + d] || []).slice().sort(function (a, b) {
               // más próxima primero; a igual fecha, por horario de inicio
@@ -3780,8 +3781,8 @@ function doGet(e) {
     }
     try {
       const hoy = fechaAInt((p.fecha || "").toString());
-      const dirPorEdificio = {};
-      CLIENTE_EDIFICIOS.forEach(function (e) { dirPorEdificio[e.nombre] = e.nombre; });
+      const codigoPorEdificio = {};
+      CLIENTE_EDIFICIOS.forEach(function (e) { codigoPorEdificio[e.nombre] = e.codigo || ""; });
       const out = [];
       const vistos = {};
       const sheet = getSolicitudesSheet();
@@ -3791,13 +3792,16 @@ function doGet(e) {
           const edificio = (r[1] || "").toString();
           const depto    = (r[2] || "").toString();
           const estado   = (r[3] || "").toString();
-          if (!(edificio in dirPorEdificio)) return;
+          if (!(edificio in codigoPorEdificio)) return;
           if (estado !== "Pendiente" && estado !== "Hecho") return; // Supervisado = terminado
           if (!isNaN(hoy) && fechaAInt((r[4] || "").toString()) !== hoy) return; // solo el día agendado
           const key = edificio + "||" + depto;
           if (vistos[key]) return;
           vistos[key] = true;
-          out.push({ nombre: "Depto " + depto + " · " + edificio, dir: edificio });
+          // Horario PACTADO de la visita (se exige al fichar entrada y salida).
+          out.push({ nombre: "Depto " + depto + " · " + edificio, dir: edificio,
+                     codigo: codigoPorEdificio[edificio],
+                     desde: (r[5] || "").toString(), hasta: (r[6] || "").toString() });
         });
       }
       out.sort(function (a, b) { return a.nombre.localeCompare(b.nombre); });
@@ -4221,11 +4225,12 @@ function doGet(e) {
         return jsonOut({ status: "error", message: vHor.message });
       }
 
-      // Motivo de tardanza OBLIGATORIO: si la entrada quedó marcada "Tarde",
-      // no se ficha sin explicar por qué (el cliente lo pide con un cartel;
-      // acá se revalida por si el pedido no vino del front).
-      if (tipo === "Entrada" && estado.indexOf("Tarde") === 0 && !motivo.trim()) {
-        return jsonOut({ status: "error", message: "Falta el motivo de la llegada tarde." });
+      // Motivo OBLIGATORIO si la fichada quedó fuera del horario pactado: la
+      // entrada "Tarde" (servicios normales y deptos) o una salida de depto fuera
+      // de la hora pactada ("Salida anticipada/tardía"). El cliente lo pide con un
+      // cartel; acá se revalida por si no vino del front.
+      if (/^(Tarde|Salida anticipada|Salida tardía)/.test(estado) && !motivo.trim()) {
+        return jsonOut({ status: "error", message: "Falta el motivo (fichada fuera del horario pactado)." });
       }
 
       if (!sheet) {
@@ -4274,7 +4279,7 @@ function doGet(e) {
       // (obligatorio si fue tarde) va en la columna 11.
       const estadoCell = sheet.getRange(lastRow, 10).setValue(estado);
       sheet.getRange(lastRow, 11).setNumberFormat("@").setValue(motivo);
-      if (estado.indexOf("Tarde") === 0) {
+      if (/^(Tarde|Salida anticipada|Salida tardía)/.test(estado)) {
         estadoCell.setFontColor("#b45309").setFontWeight("bold");
       }
 
