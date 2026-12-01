@@ -487,6 +487,8 @@
     #tab-historial  { display: none; }
     #tab-materiales { display: none; }
     #tab-vacaciones { display: none; }
+    #tab-supervision { display: none; }
+    #tab-deptos     { display: none; }
     #mat-sin-servicio { display: block; }
     #mat-con-servicio { display: none; }
 
@@ -607,6 +609,7 @@
     <button class="tab-btn"        id="tbtn-historial"  onclick="switchTab('historial')">📋 Historial</button>
     <button class="tab-btn"        id="tbtn-vacaciones" onclick="switchTab('vacaciones')">🏖️ Licencias</button>
     <button class="tab-btn"        id="tbtn-supervision" onclick="switchTab('supervision')" style="display:none;">🔍 Supervisión</button>
+    <button class="tab-btn"        id="tbtn-deptos"     onclick="switchTab('deptos')" style="display:none;">🏢 Deptos</button>
   </div>
 
   <!-- TAB: REGISTRAR -->
@@ -725,6 +728,14 @@
       <button class="btn-refresh" onclick="loadClienteDeptos()">🔄 Actualizar</button>
       <div id="sup-deptos"></div>
     </div>
+  </div>
+
+  <!-- TAB: DEPTOS (empleado de deptos, ej. Mili Jelvez): fichar + marcar hecho -->
+  <div id="tab-deptos">
+    <div class="section-title">🏢 Deptos temporarios</div>
+    <div style="font-size:12px;color:var(--gray);margin-bottom:8px;">Fichás entrada/salida en el depto desde la pestaña 📝 Registrar (aparece el día agendado). Acá marcás la limpieza como "Hecho" cuando terminás; después el supervisor la certifica.</div>
+    <button class="btn-refresh" onclick="loadClienteDeptos()">🔄 Actualizar</button>
+    <div id="emp-deptos"></div>
   </div>
 
   <!-- TAB: LICENCIAS (vacaciones + otras licencias + permisos) -->
@@ -1443,7 +1454,25 @@
     return [...serviciosDe(currentUser).filter(servicioActivoHoy)
               .filter(s => !(s.custom && s.nombre === "Final de obra")),
             ...coberturasActivas.map(servicioCubiertoObj),
-            ...finalesHoyCards()];
+            ...finalesHoyCards(),
+            ...deptosFichables];
+  }
+
+  // Deptos con limpieza agendada HOY, para los empleados de deptos (DEPTOS_PERSONAS,
+  // ej. Mili Jelvez). Se fichan como un servicio libre (dirección fija = edificio,
+  // sin horario → sin tardanza ni bloqueo de día). Ver backend misDeptosFichables.
+  function esDeptoPersonaFront(u) { return DEPTOS_PERSONAS.indexOf(u) !== -1; }
+  let deptosFichables = [];
+  async function cargarDeptosFichables() {
+    if (!esDeptoPersonaFront(currentUser)) { deptosFichables = []; return; }
+    try {
+      const j = await fetchJson({ action: "misDeptosFichables", empleado: currentUser,
+        hash: currentHash, fecha: fechaDMY(new Date()) });
+      deptosFichables = (j.status === "ok" && j.records) ? j.records : [];
+    } catch (e) { deptosFichables = []; }
+    if (document.getElementById("screen-home").style.display !== "none" && !selectedService) {
+      renderServices();
+    }
   }
 
   // Trae las coberturas activas de hoy y refresca la lista de servicios.
@@ -1814,6 +1843,7 @@
     cargarFinales();
     cargarAusencias();
     cargarPermisosHoy();
+    cargarDeptosFichables();
 
     // Restauro visibilidad normal de pestañas (por si quedó estado del demo admin).
     ["registrar", "materiales", "historial", "vacaciones"].forEach(t =>
@@ -1821,6 +1851,9 @@
     // Rol doble: si además es supervisor, muestro la pestaña "🔍 Supervisión".
     document.getElementById("tbtn-supervision").style.display =
       esSupervisorFront(nombre) ? "" : "none";
+    // Empleado de deptos (no supervisor, ej. Mili Jelvez): pestaña "🏢 Deptos".
+    document.getElementById("tbtn-deptos").style.display =
+      (esDeptoPersonaFront(nombre) && !esSupervisorFront(nombre)) ? "" : "none";
   }
 
   // Al abrir la app, restaurar sesión si hay una guardada.
@@ -1974,6 +2007,7 @@
     currentUser = currentHash = currentCoords = selectedService = null;
     adminEmpleado = adminServicio = null;
     coberturasActivas = [];
+    deptosFichables = [];
     misSuplenciasList = []; renderSuplenciasAviso();
     misFinalesList = []; renderFinalesAviso();
     permisosHoy = [];
@@ -2241,7 +2275,7 @@
 
   // ---------- TABS ----------
   function switchTab(tab) {
-    ["registrar", "materiales", "historial", "vacaciones", "supervision"].forEach(t => {
+    ["registrar", "materiales", "historial", "vacaciones", "supervision", "deptos"].forEach(t => {
       const el = document.getElementById("tab-" + t);
       const btn = document.getElementById("tbtn-" + t);
       if (el) el.style.display = tab === t ? "block" : "none";
@@ -2251,6 +2285,10 @@
     if (tab === "materiales") renderMaterialesTab();
     if (tab === "vacaciones") { llenarPermServicios(); onPermTipo(); cargarMisVacaciones(); cargarMisPermisos(); }
     if (tab === "supervision") { supShowView("visitas"); }
+    if (tab === "deptos") {
+      clienteCtx = { deptos: "emp-deptos", hist: null, fact: null, modo: "empleadoDeptos" };
+      loadClienteDeptos();
+    }
   }
 
   // ======================= SUPERVISOR (front) =======================
@@ -3135,6 +3173,10 @@
       document.getElementById("tbtn-" + t).style.display = "");
     document.getElementById("tbtn-supervision").style.display =
       esSupervisorFront(emp) ? "" : "none";
+    // La pestaña "🏢 Deptos" usa credenciales del propio empleado (no las del admin),
+    // así que en vista previa no se muestra (el admin ya tiene la vista 🏢 Clientes).
+    document.getElementById("tbtn-deptos").style.display = "none";
+    deptosFichables = [];
     startClock();
     getLocation();
     renderServices();
@@ -3151,6 +3193,7 @@
     clearInterval(clockInterval);
     document.getElementById("preview-banner").style.display = "none";
     document.getElementById("tbtn-supervision").style.display = "none";
+    document.getElementById("tbtn-deptos").style.display = "none";
     document.getElementById("screen-home").style.display = "none";
     document.getElementById("screen-admin").style.display = "block";
     adminShowStep("empleados");
@@ -5809,7 +5852,9 @@
   // credenciales (supAuth: usuario+hash, o +admin en vista previa); admin/cliente
   // mandan admin+hash.
   function deptosAuth() {
-    return clienteCtx.modo === "supervisor" ? supAuth() : { admin: currentUser, hash: currentHash };
+    if (clienteCtx.modo === "supervisor") return supAuth();
+    if (clienteCtx.modo === "empleadoDeptos") return { empleado: currentUser, hash: currentHash };
+    return { admin: currentUser, hash: currentHash };
   }
 
   async function loadClienteDeptos() {
@@ -5819,7 +5864,8 @@
       const j = await fetchJson(Object.assign({ action: "deptosClienteEstado" }, deptosAuth()));
       if (j.status !== "ok") throw new Error(j.message || "No se pudo cargar.");
       clienteData = j;
-      if (clienteCtx.modo !== "supervisor") await cargarInventario();   // el supervisor no gestiona inventario
+      // Solo admin y cliente gestionan inventario (el supervisor y el empleado de deptos no).
+      if (clienteCtx.modo === "admin" || clienteCtx.modo === "cliente") await cargarInventario();
       renderClienteDeptos();
       renderClienteFacturacion();
     } catch (e) {
@@ -5839,10 +5885,12 @@
 
   function renderClienteDeptos() {
     const cont = document.getElementById(clienteCtx.deptos);
-    // Capacidades por modo: "Hecho" lo ponen admin y supervisor; solicitar/
-    // cancelar/inventario son de admin y cliente (el supervisor solo cierra visitas).
-    const puedeHecho   = clienteCtx.modo === "admin" || clienteCtx.modo === "supervisor";
-    const puedeGestion = clienteCtx.modo === "admin" || clienteCtx.modo === "cliente";
+    // Capacidades por modo: "Hecho" lo ponen admin, supervisor y el empleado de
+    // deptos (Mili); "Supervisado" (certificar) solo admin y supervisor; solicitar/
+    // cancelar/inventario son de admin y cliente.
+    const puedeHecho      = clienteCtx.modo === "admin" || clienteCtx.modo === "supervisor" || clienteCtx.modo === "empleadoDeptos";
+    const puedeSupervisar = clienteCtx.modo === "admin" || clienteCtx.modo === "supervisor";
+    const puedeGestion    = clienteCtx.modo === "admin" || clienteCtx.modo === "cliente";
     const eds = (clienteData && clienteData.edificios) || [];
     if (!eds.length) { cont.innerHTML = `<div class="hist-empty">Sin edificios configurados.</div>`; return; }
     const todasHechas = (clienteData && clienteData.hechas) || [];
@@ -5892,17 +5940,24 @@
               </div>
             </div>`;
         }).join("") : `<div class="hist-row" style="padding-left:14px;"><div class="hr-hora" style="color:var(--gray);">Sin limpiezas agendadas.</div></div>`;
-        // Hechas (historial de este depto).
+        // Hechas (historial de este depto): cada una "Hecho" (pend. de certificar)
+        // o "Supervisado". El supervisor/admin ven el botón para certificar.
         const filasHechas = hechas.length ? `
           <div class="hist-row" style="padding-left:14px;"><div class="hr-hora" style="font-weight:700;color:#16a34a;">✅ Hechas (${hechas.length})</div></div>
           ${hechas.map(s => {
             const horario = hora24(s.desde) + (s.hasta ? "–" + hora24(s.hasta) : "");
+            const supervisado = s.estado === "Supervisado";
+            const linea2 = supervisado
+              ? `<div class="hr-hora" style="color:#4f46e5;font-weight:700;">🔍 Supervisado${s.fechaSupervisado ? " · " + fechaConDia(s.fechaSupervisado) : ""}${s.supervisadoPor ? " · " + s.supervisadoPor : ""}</div>`
+              : `<div class="hr-hora" style="color:#16a34a;">✅ Hecho${s.fechaHecho ? " · " + fechaConDia(s.fechaHecho) : ""}${s.hechoPor ? " · " + s.hechoPor : ""}</div>
+                 <div class="hr-hora" style="color:#c2410c;">⏳ Pendiente de certificar</div>`;
             return `
-            <div class="hist-row salida" style="padding-left:14px;border-left:3px solid #bbf7d0;">
+            <div class="hist-row salida" style="padding-left:14px;border-left:3px solid ${supervisado ? "#c7d2fe" : "#bbf7d0"};">
               <div>
                 <div class="hr-hora">📅 ${fechaConDia(s.fecha)} · 🕒 ${horario} · 🧹 ${s.tareas.join(", ")}</div>
-                <div class="hr-hora" style="color:#16a34a;">✅ Hecho${s.fechaHecho ? " · " + fechaConDia(s.fechaHecho) : ""}${s.hechoPor ? " · " + s.hechoPor : ""}</div>
+                ${linea2}
               </div>
+              ${(puedeSupervisar && !supervisado) ? `<button class="btn-mini" style="background:#4f46e5;color:#fff;border:none;margin:0;flex-shrink:0;" onclick="supervisarLimpieza('${s.id}')">🔍 Supervisado</button>` : ""}
             </div>`;
           }).join("")}` : "";
         return header + botones + filasPend + filasHechas;
@@ -6206,8 +6261,16 @@
   }
 
   async function marcarLimpiezaHecha(id) {
-    if (!confirm("¿Marcar esta limpieza como hecha? Pasa al historial; si el depto tenía otras agendadas, esas siguen.")) return;
+    if (!confirm("¿Marcar esta limpieza como hecha? Queda pendiente de que el supervisor la certifique.")) return;
     const j = await fetchJson(Object.assign({ action: "marcarLimpiezaHecha", id }, deptosAuth()));
+    if (j.status !== "ok") { alert(j.message || "No se pudo."); return; }
+    loadClienteDeptos();
+  }
+
+  // Supervisor/admin: certifica una limpieza Hecha (pasa a "Supervisado" → se factura).
+  async function supervisarLimpieza(id) {
+    if (!confirm("¿Certificar esta limpieza como supervisada? Recién ahí cuenta como visita facturable.")) return;
+    const j = await fetchJson(Object.assign({ action: "supervisarLimpieza", id }, deptosAuth()));
     if (j.status !== "ok") { alert(j.message || "No se pudo."); return; }
     loadClienteDeptos();
   }
@@ -6220,9 +6283,10 @@
   }
 
   // ---------- VISITAS Y FACTURACIÓN (deptos) ----------
-  // Cada limpieza HECHA = 1 visita = COSTO_VISITA. Planilla por mes: detalle por
-  // depto (cada fecha + valor) + total. La ven clienta y admin; exportar CSV es
-  // SOLO admin. Precio editable acá.
+  // Cada limpieza CERTIFICADA ("Supervisado") = 1 visita = COSTO_VISITA. Las que
+  // están solo "Hecho" (sin certificar por el supervisor) NO se facturan todavía.
+  // Planilla por mes: detalle por depto (cada fecha + valor) + total. La ven clienta
+  // y admin; exportar CSV es SOLO admin. Precio editable acá.
   const COSTO_VISITA = 60000;
   let facturaMes = "";
   function fmtPesos(n) { return "$" + (n || 0).toLocaleString("es-AR"); }
@@ -6231,8 +6295,9 @@
     const el = document.getElementById(clienteCtx.fact);
     if (!el) return;
     const esAdmin = clienteCtx.modo === "admin";
-    const hechas = (clienteData && clienteData.hechas) || [];
-    if (!hechas.length) { el.innerHTML = `<div class="hist-empty">Todavía no hay visitas registradas.</div>`; return; }
+    // Solo las certificadas (Supervisado) se facturan.
+    const hechas = ((clienteData && clienteData.hechas) || []).filter(s => s.estado === "Supervisado");
+    if (!hechas.length) { el.innerHTML = `<div class="hist-empty">Todavía no hay visitas certificadas para facturar.</div>`; return; }
     const meses = [...new Set(hechas.map(s => mesKey(s.fecha)))].filter(k => k !== "0000-00").sort().reverse();
     if (!facturaMes || meses.indexOf(facturaMes) === -1) facturaMes = meses[0];
     const delMes = hechas.filter(s => mesKey(s.fecha) === facturaMes);
@@ -6277,7 +6342,7 @@
 
   function exportarFacturaCSV() {
     if (clienteCtx.modo !== "admin") return;   // export: solo admin
-    const hechas = (clienteData && clienteData.hechas) || [];
+    const hechas = ((clienteData && clienteData.hechas) || []).filter(s => s.estado === "Supervisado");
     const delMes = hechas.filter(s => mesKey(s.fecha) === facturaMes).slice()
       .sort((a, b) => (a.edificio + "||" + a.depto).localeCompare(b.edificio + "||" + b.depto) || fechaKey(a.fecha) - fechaKey(b.fecha));
     const rows = [["Edificio", "Depto", "Fecha", "Día", "Valor visita"]];

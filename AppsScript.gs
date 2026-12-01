@@ -99,7 +99,8 @@ const CHECKLIST_DEPTO = [
 ];
 const SOLICITUDES_SHEET   = "Solicitudes Deptos";
 const SOLICITUDES_HEADERS = ["ID", "Edificio", "Depto", "Estado", "Fecha", "Desde",
-  "Hasta", "Tareas", "Nota", "Creado", "Hecho por", "Fecha hecho"];
+  "Hasta", "Tareas", "Nota", "Creado", "Hecho por", "Fecha hecho",
+  "Supervisado por", "Fecha supervisado"];
 
 // ---- Inventario por depto (2026-11-25) ----
 // Lista FIJA de ítems (igual para todos los deptos). La clienta y el admin
@@ -308,6 +309,18 @@ const ADMINS = ["Andrés Blaiotta", "Martín Fiorentino"];
 // supervisor). Ve la pestaña "🔍 Supervisión" (visitas/checklist + retirar
 // materiales). Espejo en el front (index.html). Cambiar = tocar ambos.
 const SUPERVISORES = ["Alejandro Jelvez"];
+
+// Empleados habilitados a OPERAR los deptos temporarios desde su propio login:
+// fichan entrada/salida en el depto (día agendado), marcan la limpieza "Hecho" y
+// ven la lista de deptos. Espejo de DEPTOS_PERSONAS en el front. Por ahora Alejandro
+// (supervisor) + Milagros Jelvez (comodín). La certificación "Supervisado" la hace
+// solo el supervisor/admin (ver supervisarLimpieza).
+const DEPTOS_PERSONAS = ["Alejandro Jelvez", "Milagros Jelvez"];
+function esDeptoPersona(u) { return DEPTOS_PERSONAS.indexOf(u) !== -1; }
+// Una fichada de depto se reconoce por el prefijo del nombre del servicio
+// ("Depto <n> · <edificio>"). Se trata como LIBRE: sin tope de horario, varias por
+// día, no genera faltas y sus horas REALES suman al total semanal.
+function esFichadaDepto(servicio) { return /^Depto .+ · /.test((servicio || "").toString()); }
 
 // Servicios que el supervisor NO visita (los deja fuera de su lista y del control
 // de visitas semanales).
@@ -1310,6 +1323,11 @@ function getSolicitudesSheet() {
     sheet.getRange(1, 1, 1, SOLICITUDES_HEADERS.length)
       .setBackground("#0a7d5a").setFontColor("white").setFontWeight("bold");
     sheet.setFrozenRows(1);
+  } else if ((sheet.getRange(1, SOLICITUDES_HEADERS.length).getValue() || "").toString().trim() === "") {
+    // Hoja vieja (12 columnas): agrega los headers de supervisión sin tocar datos.
+    sheet.getRange(1, SOLICITUDES_HEADERS.length - 1, 1, 2)
+      .setValues([[SOLICITUDES_HEADERS[SOLICITUDES_HEADERS.length - 2], SOLICITUDES_HEADERS[SOLICITUDES_HEADERS.length - 1]]])
+      .setBackground("#0a7d5a").setFontColor("white").setFontWeight("bold");
   }
   return sheet;
 }
@@ -1666,7 +1684,8 @@ function horasExtraDe(empleado) {
         const dur = horaAMin(servHor[servicio][dow][1]) - horaAMin(servHor[servicio][dow][0]);
         if (!isNaN(dur) && dur > 0) weekWorked[wk] = (weekWorked[wk] || 0) + dur;
       }
-    } else if (SERVICIOS_LIBRES.indexOf(servicio) !== -1) {
+    } else if (SERVICIOS_LIBRES.indexOf(servicio) !== -1 || esFichadaDepto(servicio)) {
+      // Libres y fichadas de depto: cuentan por su duración REAL (entrada→salida).
       const key = servicio + "|" + fi;
       const e = libres[key] || (libres[key] = { ent: [], sal: [], wk: wk });
       if (!isNaN(hm)) (tipo === "Entrada" ? e.ent : e.sal).push(hm);
@@ -3562,15 +3581,17 @@ function doGet(e) {
   // ---- Estado de todos los deptos del cliente: config (edificios + checklist)
   // + la solicitud PENDIENTE de cada depto (si la hay) + historial de HECHAS. ----
   if (p.action === "deptosClienteEstado") {
-    // Admin y supervisor ven todos los edificios; un cliente ve SOLO los suyos.
+    // Admin, supervisor y los empleados de deptos (DEPTOS_PERSONAS) ven todos los
+    // edificios; un cliente ve SOLO los suyos.
     const esAdm = checkAdmin(p.admin, p.hash);
     const esSup = !esAdm && checkSupervisor(p.usuario, p.hash);
-    const esCli = !esAdm && !esSup && checkCliente(p.admin, p.hash);
-    if (!esAdm && !esSup && !esCli) {
+    const esEmpDepto = !esAdm && !esSup && checkAuth(p.empleado, p.hash) && esDeptoPersona(p.empleado);
+    const esCli = !esAdm && !esSup && !esEmpDepto && checkCliente(p.admin, p.hash);
+    if (!esAdm && !esSup && !esEmpDepto && !esCli) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const visibles = (esAdm || esSup) ? CLIENTE_EDIFICIOS : edificiosDeCliente(p.admin);
+      const visibles = (esAdm || esSup || esEmpDepto) ? CLIENTE_EDIFICIOS : edificiosDeCliente(p.admin);
       const nombresVisibles = {};
       visibles.forEach(function (e) { nombresVisibles[e.nombre] = true; });
       const sheet = getSolicitudesSheet();
@@ -3583,13 +3604,14 @@ function doGet(e) {
             id: r[0], edificio: r[1], depto: r[2], estado: r[3], fecha: r[4],
             desde: r[5], hasta: r[6],
             tareas: (r[7] || "").toString().split("|").map(function (s) { return s.trim(); }).filter(Boolean),
-            nota: r[8], creado: r[9], hechoPor: r[10], fechaHecho: r[11], fila: i + 2
+            nota: r[8], creado: r[9], hechoPor: r[10], fechaHecho: r[11],
+            supervisadoPor: r[12], fechaSupervisado: r[13], fila: i + 2
           };
           if (!nombresVisibles[sol.edificio]) return; // fuera del alcance del que consulta
           if (sol.estado === "Pendiente") {
             const k = sol.edificio + "||" + sol.depto;
             (pend[k] = pend[k] || []).push(sol);
-          } else if (sol.estado === "Hecho") hechas.push(sol);
+          } else if (sol.estado === "Hecho" || sol.estado === "Supervisado") hechas.push(sol);
         });
       }
       hechas.sort(function (a, b) { return (b.fila) - (a.fila); });
@@ -3699,8 +3721,9 @@ function doGet(e) {
   // ---- El supervisor o un admin marcan una solicitud como HECHA (cierra el
   // ciclo). Solo ellos: "Hecho" lo pone quien supervisa/administra, no la clienta. ----
   if (p.action === "marcarLimpiezaHecha" && p.id) {
-    const quien = (p.admin || p.usuario || "").toString();
-    if (!checkAdmin(p.admin, p.hash) && !checkSupervisor(p.usuario, p.hash)) {
+    const quien = (p.admin || p.usuario || p.empleado || "").toString();
+    const empDeptoOk = checkAuth(p.empleado, p.hash) && esDeptoPersona(p.empleado);
+    if (!checkAdmin(p.admin, p.hash) && !checkSupervisor(p.usuario, p.hash) && !empDeptoOk) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
@@ -3717,6 +3740,68 @@ function doGet(e) {
       sheet.getRange(idx + 2, 11, 1, 2).setNumberFormat("@")
         .setValues([[quien, now]]);
       return jsonOut({ status: "ok" });
+    } catch (err) {
+      return jsonOut({ status: "error", message: err.toString() });
+    }
+  }
+
+  // ---- El supervisor (o un admin) CERTIFICA una limpieza ya Hecha: pasa a
+  // "Supervisado". Es el sello de calidad y lo que habilita la facturación. ----
+  if (p.action === "supervisarLimpieza" && p.id) {
+    const quien = (p.admin || p.usuario || "").toString();
+    if (!checkAdmin(p.admin, p.hash) && !checkSupervisor(p.usuario, p.hash)) {
+      return jsonOut({ status: "error", message: "No autorizado" });
+    }
+    try {
+      const sheet = getSolicitudesSheet();
+      const last = sheet.getLastRow();
+      if (last <= 1) return jsonOut({ status: "error", message: "No hay solicitudes" });
+      const data = sheet.getRange(2, 1, last - 1, 4).getValues();
+      const idx = data.findIndex(function (r) {
+        return (r[0] || "").toString() === p.id && (r[3] || "").toString() === "Hecho";
+      });
+      if (idx === -1) return jsonOut({ status: "error", message: "No encontrada o no está en estado Hecho" });
+      const now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");
+      sheet.getRange(idx + 2, 4).setNumberFormat("@").setValue("Supervisado");
+      sheet.getRange(idx + 2, 13, 1, 2).setNumberFormat("@")
+        .setValues([[quien, now]]);
+      return jsonOut({ status: "ok" });
+    } catch (err) {
+      return jsonOut({ status: "error", message: err.toString() });
+    }
+  }
+
+  // ---- Deptos fichables HOY por un empleado de deptos (DEPTOS_PERSONAS): los que
+  // tienen una limpieza agendada para hoy todavía sin certificar. Se devuelven como
+  // "servicios" (nombre + dirección) para inyectar en la lista de fichar. ----
+  if (p.action === "misDeptosFichables" && p.empleado) {
+    if (!checkAuth(p.empleado, p.hash) || !esDeptoPersona(p.empleado)) {
+      return jsonOut({ status: "ok", records: [] }); // sin permiso = sin deptos (no rompe el login)
+    }
+    try {
+      const hoy = fechaAInt((p.fecha || "").toString());
+      const dirPorEdificio = {};
+      CLIENTE_EDIFICIOS.forEach(function (e) { dirPorEdificio[e.nombre] = e.nombre; });
+      const out = [];
+      const vistos = {};
+      const sheet = getSolicitudesSheet();
+      if (sheet.getLastRow() > 1) {
+        const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, SOLICITUDES_HEADERS.length).getValues();
+        data.forEach(function (r) {
+          const edificio = (r[1] || "").toString();
+          const depto    = (r[2] || "").toString();
+          const estado   = (r[3] || "").toString();
+          if (!(edificio in dirPorEdificio)) return;
+          if (estado !== "Pendiente" && estado !== "Hecho") return; // Supervisado = terminado
+          if (!isNaN(hoy) && fechaAInt((r[4] || "").toString()) !== hoy) return; // solo el día agendado
+          const key = edificio + "||" + depto;
+          if (vistos[key]) return;
+          vistos[key] = true;
+          out.push({ nombre: "Depto " + depto + " · " + edificio, dir: edificio });
+        });
+      }
+      out.sort(function (a, b) { return a.nombre.localeCompare(b.nombre); });
+      return jsonOut({ status: "ok", records: out });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
     }
