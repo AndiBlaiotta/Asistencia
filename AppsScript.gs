@@ -91,12 +91,7 @@ const CHECKLIST_DEPTO = [
   { clave: "Pisos",                         detalle: "Aspirado o barrido y trapeado.", diario: true },
   { clave: "Vidrios",                       detalle: "Solo cara interior y lo que se alcanza desde el balcón.", diario: true },
   { clave: "Muebles",                       detalle: "Quitar el polvo de todas las superficies.", diario: true },
-  { clave: "Desinfección de lo más tocado", detalle: "Picaportes, llaves de luz, controles remotos y canillas.", diario: true },
-  { clave: "Reponer jabón",                 detalle: "Dejar jabón para el huésped.", diario: true },
-  { clave: "Reponer shampoo",               detalle: "Dejar shampoo para el huésped.", diario: true },
-  { clave: "Reponer acondicionador",        detalle: "Dejar acondicionador para el huésped.", diario: true },
-  { clave: "Reponer papel higiénico",       detalle: "Dejar papel higiénico.", diario: true },
-  { clave: "Reponer rollo de servilletas",  detalle: "Dejar rollo de servilletas.", diario: true },
+  { clave: "Reponer insumos que falten",    detalle: "Jabón, shampoo, acondicionador, 1 papel higiénico por baño y 1 rollo de cocina.", diario: true },
   { clave: "Reponer bolsas",                detalle: "Dejar bolsas de residuos.", diario: true },
   { clave: "Reponer café",                  detalle: "Dejar café.", diario: true },
   { clave: "Inspección y reporte",          detalle: "Daños, faltantes, objetos olvidados y cosas que no funcionan, con fotos para el dueño.", diario: true },
@@ -3558,7 +3553,7 @@ function doGet(e) {
       const nombresVisibles = {};
       visibles.forEach(function (e) { nombresVisibles[e.nombre] = true; });
       const sheet = getSolicitudesSheet();
-      const pend = {};        // "edificio||depto" -> solicitud pendiente
+      const pend = {};        // "edificio||depto" -> [solicitudes pendientes] (varias, en días distintos)
       const hechas = [];      // historial (más nuevo arriba)
       if (sheet.getLastRow() > 1) {
         const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, SOLICITUDES_HEADERS.length).getValues();
@@ -3570,16 +3565,24 @@ function doGet(e) {
             nota: r[8], creado: r[9], hechoPor: r[10], fechaHecho: r[11], fila: i + 2
           };
           if (!nombresVisibles[sol.edificio]) return; // fuera del alcance del que consulta
-          if (sol.estado === "Pendiente") pend[sol.edificio + "||" + sol.depto] = sol;
-          else if (sol.estado === "Hecho") hechas.push(sol);
+          if (sol.estado === "Pendiente") {
+            const k = sol.edificio + "||" + sol.depto;
+            (pend[k] = pend[k] || []).push(sol);
+          } else if (sol.estado === "Hecho") hechas.push(sol);
         });
       }
       hechas.sort(function (a, b) { return (b.fila) - (a.fila); });
       const edificios = visibles.map(function (e) {
         return {
           nombre: e.nombre,
+          cliente: e.cliente,
           deptos: e.deptos.map(function (d) {
-            return { depto: d, pendiente: pend[e.nombre + "||" + d] || null };
+            const lista = (pend[e.nombre + "||" + d] || []).slice().sort(function (a, b) {
+              // más próxima primero; a igual fecha, por horario de inicio
+              return (fechaAInt(a.fecha) - fechaAInt(b.fecha)) ||
+                     ((a.desde || "").toString().localeCompare((b.desde || "").toString()));
+            });
+            return { depto: d, pendientes: lista };
           })
         };
       });
@@ -3615,15 +3618,19 @@ function doGet(e) {
         .filter(function (s) { return s && esTareaValida(s); });
       if (!tareas.length) return jsonOut({ status: "error", message: "Elegí al menos una tarea" });
       const sheet = getSolicitudesSheet();
-      // Candado: no dos pedidos pendientes para el mismo depto.
+      // Candado: se permiten varias limpiezas pendientes para el mismo depto
+      // siempre que sean en días distintos. Solo se bloquea si ya hay una
+      // pendiente para ESE MISMO día (col 5 = Fecha).
       if (sheet.getLastRow() > 1) {
-        const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, 4).getValues();
+        const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, 5).getValues();
+        const fechaInt = fechaAInt(p.fecha);
         const yaHay = data.some(function (r) {
           return (r[1] || "").toString() === p.edificio &&
                  (r[2] || "").toString() === p.depto &&
-                 (r[3] || "").toString() === "Pendiente";
+                 (r[3] || "").toString() === "Pendiente" &&
+                 fechaAInt((r[4] || "").toString()) === fechaInt;
         });
-        if (yaHay) return jsonOut({ status: "error", message: "Ese depto ya tiene una limpieza pendiente" });
+        if (yaHay) return jsonOut({ status: "error", message: "Ese depto ya tiene una limpieza agendada para ese día" });
       }
       const id  = Utilities.getUuid().slice(0, 8);
       const now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");

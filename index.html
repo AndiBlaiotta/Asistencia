@@ -1361,6 +1361,9 @@
   // El admin puede ver esa pestaña desde "👁️ Ver la app como un empleado" → Alejandro.
   // Servicios que NO supervisa: Acorus.
   const SUPERVISORES = ["Alejandro Jelvez"];
+  // Quiénes hacen los deptos temporarios (para la planilla "Servicios y
+  // domicilios"): por ahora solo Alejandro (supervisor) y Milagros Jelvez.
+  const DEPTOS_PERSONAS = ["Alejandro Jelvez", "Milagros Jelvez"];
   const SERVICIOS_SIN_SUPERVISION = ["Acorus"];
   const SUPERVISION_ITEMS = [
     "Limpieza", "Baño", "Vidrios", "Exterior", "Escaleras", "Ascensor",
@@ -5069,11 +5072,19 @@
   // horario (sale de SERVICIOS, config del front). Filtrable por empleado y
   // descargable como CSV. No pega contra el backend.
   let servDomEmp = ""; // "" = todos
+  let servDomDeptos = null; // edificios de deptos temporarios (del backend); null = aún no cargado
 
-  function openAdminServiciosDom() {
+  async function openAdminServiciosDom() {
     servDomEmp = "";
     adminShowStep("serviciosdom");
-    renderAdminServiciosDom();
+    renderAdminServiciosDom();                       // pinta lo de SERVICIOS enseguida
+    if (servDomDeptos === null) {
+      try {
+        const j = await fetchJson({ action: "deptosClienteEstado", admin: currentUser, hash: currentHash });
+        servDomDeptos = (j.status === "ok" && j.edificios) ? j.edificios : [];
+      } catch (e) { servDomDeptos = []; }
+      renderAdminServiciosDom();                      // re-pinta ya con los deptos
+    }
   }
 
   function onServDomFiltro() {
@@ -5115,6 +5126,25 @@
       ? `<span class="badge badge-extra" style="margin-left:6px;background:#fed7aa;color:#9a3412;">⏸️ en pausa</span>` : "";
   }
 
+  // Bloque "Deptos temporarios": no salen de SERVICIOS (viven en el backend,
+  // CLIENTE_EDIFICIOS). Los hacen las personas de DEPTOS_PERSONAS (Alejandro +
+  // Milagros Jelvez). Se muestra en la vista "Todos" y al filtrar por alguna de
+  // esas personas. Un edificio por bloque: dirección + números de depto + quiénes.
+  function deptosServDomHtml() {
+    const eds = servDomDeptos || [];
+    if (!eds.length) return "";
+    const filas = eds.map(e => `
+      <div class="hist-row">
+        <div>
+          <div class="hr-serv">🏢 Deptos temporarios${e.cliente ? ` · ${e.cliente}` : ""}</div>
+          <div class="hr-hora">📍 ${e.nombre}</div>
+          <div class="hr-hora" style="color:#4f46e5;font-weight:600;">🏠 Deptos: ${e.deptos.map(d => d.depto).join(", ")}</div>
+          ${DEPTOS_PERSONAS.map(p => `<div class="hr-hora" style="color:#4f46e5;font-weight:600;">👤 ${p}</div>`).join("")}
+        </div>
+      </div>`).join("");
+    return `<div class="hist-day-label" style="margin-top:14px;">🏢 Deptos temporarios</div>${filas}`;
+  }
+
   function renderAdminServiciosDom() {
     const el = document.getElementById("admin-serviciosdom");
     const empleados = Object.keys(SERVICIOS).sort((a, b) => a.localeCompare(b));
@@ -5133,9 +5163,11 @@
 
     let totalHtml, cuerpo;
     if (servDomEmp) {
-      // Filtrado por un empleado: se listan SUS servicios.
+      // Filtrado por un empleado: se listan SUS servicios. Si además hace los
+      // deptos temporarios (DEPTOS_PERSONAS), se agrega el bloque de deptos.
       const servs = (SERVICIOS[servDomEmp] || []).slice().sort((a, b) => a.nombre.localeCompare(b.nombre));
-      totalHtml = `<div class="filtro-total"><b>${servs.length}</b> ${servs.length === 1 ? "servicio" : "servicios"} de ${servDomEmp}</div>`;
+      const haceDeptos = DEPTOS_PERSONAS.indexOf(servDomEmp) !== -1 && (servDomDeptos || []).length;
+      totalHtml = `<div class="filtro-total"><b>${servs.length}</b> ${servs.length === 1 ? "servicio" : "servicios"} de ${servDomEmp}${haceDeptos ? " + deptos temporarios" : ""}</div>`;
       cuerpo = `
         <div class="hist-day">
           <div class="hist-day-label">${servDomEmp}</div>
@@ -5147,8 +5179,8 @@
                 ${s.horario ? `<div class="hr-hora" style="color:#4f46e5;font-weight:700;">🕐 ${s.horario.texto}</div>` : ""}
               </div>
             </div>`).join("")
-            : `<div class="hist-row"><div><div class="hr-hora" style="color:var(--gray);font-weight:600;">Sin servicios asignados</div></div></div>`}
-        </div>`;
+            : (haceDeptos ? "" : `<div class="hist-row"><div><div class="hr-hora" style="color:var(--gray);font-weight:600;">Sin servicios asignados</div></div></div>`)}
+        </div>${haceDeptos ? deptosServDomHtml() : ""}`;
     } else {
       // Todos: agrupado por SERVICIO único (los compartidos cuentan una vez).
       const unicos = serviciosUnicos();
@@ -5160,7 +5192,7 @@
             <div class="hr-hora">📍 ${u.dir}</div>
             ${u.personas.map(p => `<div class="hr-hora" style="color:#4f46e5;font-weight:600;">👤 ${p.empleado}${p.horario ? ` · 🕐 ${p.horario}` : ""}</div>`).join("")}
           </div>
-        </div>`).join("");
+        </div>`).join("") + deptosServDomHtml();
     }
 
     el.innerHTML = selectorHtml + totalHtml + dlHtml + cuerpo;
@@ -5171,8 +5203,12 @@
     if (servDomEmp) {
       rows = [["Empleado", "Servicio", "Domicilio", "Horario"]];
       const servs = (SERVICIOS[servDomEmp] || []).slice().sort((a, b) => a.nombre.localeCompare(b.nombre));
-      if (!servs.length) rows.push([servDomEmp, "Sin servicios asignados", "", ""]);
+      const haceDeptos = DEPTOS_PERSONAS.indexOf(servDomEmp) !== -1 && (servDomDeptos || []).length;
+      if (!servs.length && !haceDeptos) rows.push([servDomEmp, "Sin servicios asignados", "", ""]);
       else servs.forEach(s => rows.push([servDomEmp, s.nombre, domicilioDe(s), s.horario ? s.horario.texto : ""]));
+      if (haceDeptos) (servDomDeptos || []).forEach(e => rows.push([
+        servDomEmp, "Deptos temporarios (" + e.deptos.map(d => d.depto).join(", ") + ")", e.nombre, ""
+      ]));
     } else {
       // Por servicio único: una fila por servicio, con las personas que lo hacen.
       rows = [["Servicio", "Domicilio", "Personas", "Horarios"]];
@@ -5180,6 +5216,10 @@
         u.nombre, u.dir,
         u.personas.map(p => p.empleado).join(" / "),
         u.personas.map(p => p.horario).filter(Boolean).join(" / ")
+      ]));
+      (servDomDeptos || []).forEach(e => rows.push([
+        "Deptos temporarios", e.nombre, e.cliente || "",
+        "Deptos: " + e.deptos.map(d => d.depto).join(", ")
       ]));
     }
     const csv = "﻿" + rows.map(row => row.map(csvCampo).join(",")).join("\r\n");
@@ -5805,32 +5845,37 @@
     if (!eds.length) { cont.innerHTML = `<div class="hist-empty">Sin edificios configurados.</div>`; return; }
     cont.innerHTML = eds.map((e, ei) => {
       const deptos = e.deptos.map(d => {
-        if (d.pendiente) {
-          const s = d.pendiente;
+        // Un depto puede tener VARIAS limpiezas agendadas (en días distintos).
+        const pend = d.pendientes || [];
+        const estado = pend.length
+          ? `<span style="color:#c2410c;font-weight:700;">${pend.length} agendada${pend.length > 1 ? "s" : ""}</span>`
+          : `<span style="color:var(--gray);">Libre</span>`;
+        // Encabezado del depto: estado + botones de gestión (agendar/inventario).
+        const header = `
+          <div class="hist-row">
+            <div><div class="hr-serv">🏠 Depto ${d.depto} · ${estado}</div></div>
+            ${puedeGestion ? `<div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;">
+              <button class="btn-mini btn-cambiar" style="margin:0;" onclick="openSolicitudModal(${ei}, '${d.depto}')">➕ ${pend.length ? "Agendar otra" : "Solicitar"}</button>
+              <button class="btn-mini btn-cambiar" style="margin:0;" onclick="openInventarioModal(${ei}, '${d.depto}')">📦 Inventario</button>
+            </div>` : `<span style="color:var(--gray);font-size:12px;">—</span>`}
+          </div>`;
+        // Una sub-fila por limpieza agendada: fecha/horario/tareas + Hecho/Cancelar.
+        const filas = pend.map(s => {
           const horario = hora24(s.desde) + (s.hasta ? "–" + hora24(s.hasta) : "");
           return `
-            <div class="hist-row">
+            <div class="hist-row" style="padding-left:14px;border-left:3px solid #fed7aa;">
               <div>
-                <div class="hr-serv">🏠 Depto ${d.depto} · <span style="color:#c2410c;font-weight:700;">Solicitado</span></div>
-                <div class="hr-hora">📅 ${fechaConDia(s.fecha)} · 🕒 ${horario}</div>
+                <div class="hr-hora" style="color:#c2410c;font-weight:700;">📅 ${fechaConDia(s.fecha)} · 🕒 ${horario}</div>
                 <div class="hr-hora">🧹 ${s.tareas.join(", ")}</div>
                 ${s.nota ? `<div class="hr-hora">📝 ${s.nota}</div>` : ""}
               </div>
               <div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;">
                 ${puedeHecho ? `<button class="btn-mini" style="background:#0a7d5a;color:#fff;border:none;margin:0;" onclick="marcarLimpiezaHecha('${s.id}')">✅ Hecho</button>` : ""}
-                ${puedeGestion ? `<button class="btn-mini btn-cambiar" style="margin:0;" onclick="openInventarioModal(${ei}, '${d.depto}')">📦 Inventario</button>` : ""}
                 ${puedeGestion ? `<button class="btn-mini btn-anular" onclick="cancelarLimpieza('${s.id}')">✖ Cancelar</button>` : ""}
               </div>
             </div>`;
-        }
-        return `
-          <div class="hist-row">
-            <div><div class="hr-serv">🏠 Depto ${d.depto} · <span style="color:var(--gray);">Libre</span></div></div>
-            ${puedeGestion ? `<div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;">
-              <button class="btn-mini btn-cambiar" style="margin:0;" onclick="openSolicitudModal(${ei}, '${d.depto}')">➕ Solicitar</button>
-              <button class="btn-mini btn-cambiar" style="margin:0;" onclick="openInventarioModal(${ei}, '${d.depto}')">📦 Inventario</button>
-            </div>` : `<span style="color:var(--gray);font-size:12px;">—</span>`}
-          </div>`;
+        }).join("");
+        return header + filas;
       }).join("");
       return `<div class="hist-day"><div class="hist-day-label">🏢 ${e.nombre}</div>${deptos}</div>`;
     }).join("");
@@ -6049,7 +6094,7 @@
   }
 
   async function marcarLimpiezaHecha(id) {
-    if (!confirm("¿Marcar esta limpieza como hecha? El depto queda libre para una nueva solicitud.")) return;
+    if (!confirm("¿Marcar esta limpieza como hecha? Pasa al historial; si el depto tenía otras agendadas, esas siguen.")) return;
     const j = await fetchJson(Object.assign({ action: "marcarLimpiezaHecha", id }, deptosAuth()));
     if (j.status !== "ok") { alert(j.message || "No se pudo."); return; }
     loadClienteDeptos();
