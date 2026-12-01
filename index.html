@@ -5843,7 +5843,9 @@
     const puedeGestion = clienteCtx.modo === "admin" || clienteCtx.modo === "cliente";
     const eds = (clienteData && clienteData.edificios) || [];
     if (!eds.length) { cont.innerHTML = `<div class="hist-empty">Sin edificios configurados.</div>`; return; }
-    cont.innerHTML = eds.map((e, ei) => {
+    // Banner (solo admin): consumibles marcados "sin stock" para comprar/reponer.
+    const bannerSinStock = (clienteCtx.modo === "admin") ? renderSinStockBanner() : "";
+    cont.innerHTML = bannerSinStock + eds.map((e, ei) => {
       const deptos = e.deptos.map(d => {
         // Un depto puede tener VARIAS limpiezas agendadas (en días distintos).
         const pend = d.pendientes || [];
@@ -5881,16 +5883,47 @@
     }).join("");
   }
 
+  // Lista de compra del admin: consumibles marcados "sin stock" en algún depto.
+  function renderSinStockBanner() {
+    const lista = clienteInv.sinStock || [];
+    if (!lista.length) return "";
+    const filas = lista.map((s, i) => `
+      <div class="hist-row" style="border-left:3px solid #dc2626;padding-left:10px;">
+        <div>
+          <div class="hr-serv">🧴 ${s.item}</div>
+          <div class="hr-hora">🏠 Depto ${s.depto} · ${s.edificio}${s.desde ? ` · desde ${s.desde}` : ""}</div>
+        </div>
+        <button class="btn-mini" style="background:#0a7d5a;color:#fff;border:none;margin:0;flex-shrink:0;" onclick="reponerSinStock(${i})">✓ Repuesto</button>
+      </div>`).join("");
+    return `<div class="hist-day"><div class="hist-day-label" style="color:#dc2626;">⚠️ Consumibles sin stock (${lista.length})</div>${filas}</div>`;
+  }
+
+  async function reponerSinStock(i) {
+    const s = (clienteInv.sinStock || [])[i];
+    if (!s) return;
+    const j = await fetchJson({ action: "marcarSinStock", admin: currentUser, hash: currentHash,
+      edificio: s.edificio, depto: s.depto, item: s.item, sin: "0" });
+    if (j.status !== "ok") { alert(j.message || "No se pudo."); return; }
+    await cargarInventario();
+    renderClienteDeptos();
+  }
+
   // ---------- INVENTARIO POR DEPTO ----------
-  let clienteInv = { items: [], data: {} };  // { items:[...], data:{ "ed||depto": {cant, control} } }
+  // Dos grupos: FIJOS (dotación, editable con confirmación) y CONSUMIBLES (lo que
+  // se repone, con botón "sin stock" por ítem — solo admin). `sinStock` es la
+  // lista de compra agregada (consumibles marcados sin stock en algún depto).
+  let clienteInv = { items: [], itemsFijos: [], itemsConsumibles: [], data: {}, sinStock: [] };
   let invModal = null;                        // { ei, depto, edificio }
   let invControlAbierto = false;
 
   async function cargarInventario() {
     try {
       const j = await fetchJson({ action: "inventarioDeptos", admin: currentUser, hash: currentHash });
-      clienteInv = (j.status === "ok") ? { items: j.items || [], data: j.data || {} } : { items: [], data: {} };
-    } catch (e) { clienteInv = { items: [], data: {} }; }
+      clienteInv = (j.status === "ok")
+        ? { items: j.items || [], itemsFijos: j.itemsFijos || [], itemsConsumibles: j.itemsConsumibles || [],
+            data: j.data || {}, sinStock: j.sinStock || [] }
+        : { items: [], itemsFijos: [], itemsConsumibles: [], data: {}, sinStock: [] };
+    } catch (e) { clienteInv = { items: [], itemsFijos: [], itemsConsumibles: [], data: {}, sinStock: [] }; }
   }
   function invKey(ed, depto) { return ed + "||" + depto; }
 
@@ -5911,8 +5944,11 @@
   function renderInventarioModal() {
     if (!invModal) return;
     const esAdmin = clienteCtx.modo === "admin";
-    const items = clienteInv.items || [];
-    const info = clienteInv.data[invKey(invModal.edificio, invModal.depto)] || { cant: {}, control: null };
+    const items  = clienteInv.items || [];
+    const fijos  = clienteInv.itemsFijos || [];
+    const consum = clienteInv.itemsConsumibles || [];
+    const info = clienteInv.data[invKey(invModal.edificio, invModal.depto)] || { cant: {}, sinStock: {}, control: null };
+    const gIdx = (it) => items.indexOf(it);
 
     const ult = document.getElementById("minv-ultimo");
     if (info.control) {
@@ -5926,34 +5962,76 @@
       ult.innerHTML = `<div style="font-size:12px;color:var(--gray);">Todavía no se controló este depto.</div>`;
     }
 
-    const cantRows = items.map((it, i) => `
+    // Dotación fija: solo cantidad (se edita con confirmación al guardar).
+    const fijoRows = fijos.map(it => `
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
         <div style="flex:1;font-size:13px;">${it}</div>
-        <input type="number" min="0" max="9999" id="minv-cant-${i}" value="${info.cant[it] || 0}" style="width:68px;text-align:center;padding:8px;">
+        <input type="number" min="0" max="9999" id="minv-cant-${gIdx(it)}" value="${info.cant[it] || 0}" style="width:68px;text-align:center;padding:8px;">
       </div>`).join("");
 
-    const controlRows = items.map((it, i) => {
+    // Consumibles: cantidad + botón "sin stock" (admin). Al cliente solo se le
+    // muestra el estado, no puede marcarlo (es stock de reposición de TRAPO).
+    const sinSet = info.sinStock || {};
+    const consumRows = consum.map(it => {
+      const sin = !!sinSet[it];
+      const accion = esAdmin
+        ? `<button type="button" class="btn-mini ${sin ? "btn-anular" : "btn-cambiar"}" style="margin:0;white-space:nowrap;"
+             onclick="toggleSinStock(${gIdx(it)}, ${sin ? "false" : "true"})">${sin ? "⚠️ Sin stock" : "✓ Hay"}</button>`
+        : (sin ? `<span style="color:#dc2626;font-weight:600;font-size:12px;white-space:nowrap;">⚠️ Sin stock</span>` : "");
+      return `
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+        <div style="flex:1;font-size:13px;">${it}${sin ? ` <span style="color:#dc2626;">· sin stock desde ${sinSet[it]}</span>` : ""}</div>
+        <input type="number" min="0" max="9999" id="minv-cant-${gIdx(it)}" value="${info.cant[it] || 0}" style="width:60px;text-align:center;padding:8px;">
+        ${accion}
+      </div>`;
+    }).join("");
+
+    // Control al limpiar: solo dotación fija.
+    const controlRows = fijos.map(it => {
       const d = info.cant[it] || 0;
       return `
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
         <div style="flex:1;font-size:13px;">${it} <span style="color:var(--gray);">· debe haber ${d}</span></div>
-        <input type="number" min="0" max="9999" id="minv-enc-${i}" value="${d}" style="width:68px;text-align:center;padding:8px;">
+        <input type="number" min="0" max="9999" id="minv-enc-${gIdx(it)}" value="${d}" style="width:68px;text-align:center;padding:8px;">
       </div>`;
     }).join("");
 
     document.getElementById("minv-body").innerHTML = `
-      <label style="margin-top:4px;">Cantidades (cuánto debe haber)</label>
-      ${cantRows}
-      <button class="btn btn-primary" style="margin-top:4px;" onclick="guardarInventarioModal()">💾 Guardar cantidades</button>
+      <label style="margin-top:4px;">🛏️ Dotación fija del depto</label>
+      <div style="font-size:12px;color:var(--gray);margin-bottom:6px;">Se carga una vez. Editable, pero pide confirmación al guardar.</div>
+      ${fijoRows}
+      <label style="margin-top:12px;">🧴 Consumibles (reposición)</label>
+      <div style="font-size:12px;color:var(--gray);margin-bottom:6px;">Cuánto debe haber en el depto.${esAdmin ? ` Con “⚠️ Sin stock” avisás que nos quedamos sin ese producto para reponer.` : ""}</div>
+      ${consumRows}
+      <button class="btn btn-primary" style="margin-top:8px;" onclick="guardarInventarioModal()">💾 Guardar cantidades</button>
       ${esAdmin ? `
         <div style="border-top:1px solid #e5e7eb;margin-top:16px;padding-top:12px;">
           <button class="btn btn-cambiar" style="margin:0;" onclick="toggleControlInventario()">🔍 Controlar al limpiar ${invControlAbierto ? "▴" : "▾"}</button>
           <div id="minv-control" style="display:${invControlAbierto ? "block" : "none"};margin-top:10px;">
-            <div style="font-size:12px;color:var(--gray);margin-bottom:6px;">Anotá lo que ENCONTRÁS. Lo que quede por debajo de lo que debe haber se marca como faltante.</div>
+            <div style="font-size:12px;color:var(--gray);margin-bottom:6px;">Anotá lo que ENCONTRÁS de la dotación fija. Lo que quede por debajo de lo que debe haber se marca como faltante.</div>
             ${controlRows}
             <button class="btn btn-primary" style="margin-top:4px;background:#0a7d5a;" onclick="controlarInventarioModal()">✔ Registrar control</button>
           </div>
         </div>` : ""}`;
+  }
+
+  // Marca/desmarca un consumible como "sin stock" en este depto (solo admin).
+  async function toggleSinStock(idx, sin) {
+    if (!invModal) return;
+    const item = (clienteInv.items || [])[idx];
+    if (!item) return;
+    const msg = document.getElementById("minv-msg");
+    msg.className = "success"; msg.textContent = sin ? "Marcando sin stock..." : "Marcando repuesto...";
+    try {
+      const j = await fetchJson({ action: "marcarSinStock", admin: currentUser, hash: currentHash,
+        edificio: invModal.edificio, depto: invModal.depto, item, sin: sin ? "1" : "0" });
+      if (j.status !== "ok") { msg.className = "error"; msg.textContent = j.message || "No se pudo."; return; }
+      await cargarInventario();
+      renderInventarioModal();
+      renderClienteDeptos();  // refresca la lista de compra del admin
+      const m2 = document.getElementById("minv-msg"); m2.className = "success";
+      m2.textContent = sin ? "⚠️ Marcado sin stock." : "✅ Marcado repuesto.";
+    } catch (e) { msg.className = "error"; msg.textContent = "❌ " + e.message; }
   }
 
   function toggleControlInventario() {
@@ -5964,11 +6042,17 @@
   async function guardarInventarioModal() {
     if (!invModal) return;
     const msg = document.getElementById("minv-msg");
+    const info = clienteInv.data[invKey(invModal.edificio, invModal.depto)] || { cant: {} };
     const cant = {};
     (clienteInv.items || []).forEach((it, i) => {
       const el = document.getElementById(`minv-cant-${i}`);
       cant[it] = el ? (parseInt(el.value, 10) || 0) : 0;
     });
+    // La dotación fija pide confirmación si cambió (se supone cargada de una vez).
+    const fijoCambiado = (clienteInv.itemsFijos || []).some(it => (cant[it] || 0) !== (info.cant[it] || 0));
+    if (fijoCambiado && !confirm("Vas a modificar la DOTACIÓN FIJA del depto (ropa de cama, vajilla, etc.). ¿Confirmás el cambio?")) {
+      msg.className = ""; msg.textContent = ""; return;
+    }
     msg.className = "success"; msg.textContent = "Guardando...";
     try {
       const j = await fetchJson({ action: "guardarInventario", admin: currentUser, hash: currentHash,

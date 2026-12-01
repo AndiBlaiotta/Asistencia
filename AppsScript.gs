@@ -106,13 +106,27 @@ const SOLICITUDES_HEADERS = ["ID", "Edificio", "Depto", "Estado", "Fecha", "Desd
 // cargan la CANTIDAD que debe haber de cada ítem en cada depto ("Inventario
 // Deptos"). Al limpiar, el admin hace un CONTROL: anota lo encontrado vs lo
 // declarado y queda registrado quién/cuándo + los faltantes ("Control Inventario").
-const INVENTARIO_ITEMS = [
+// El inventario tiene DOS grupos (2026-12-01):
+//  - FIJOS: dotación del depto (ropa, vajilla, etc.). Se carga una vez y queda
+//    fija; se puede editar pero el front pide confirmación. Es lo que se controla
+//    al limpiar (encontrado vs declarado).
+//  - CONSUMIBLES: lo que se repone (jabón, shampoo, etc.). Cantidad por depto +
+//    un flag "sin stock" por ítem/depto (botón del admin) que arma la lista de lo
+//    que hay que comprar/reponer. NO entran en el control al limpiar.
+const INVENTARIO_FIJOS = [
   "Juego de toalla y toallón",
   "Pie de baño",
   "Ropa de cama (sábana ajustable, sábana plana y 2 fundas de almohada)",
   "Fundas extra de almohadas",
   "Cubre edredón",
   "Repasadores",
+  "Vasos",
+  "Tazas",
+  "Tenedor",
+  "Cuchillo",
+  "Cuchara"
+];
+const INVENTARIO_CONSUMIBLES = [
   "Reponer jabón",
   "Reponer shampoo",
   "Reponer acondicionador",
@@ -121,8 +135,10 @@ const INVENTARIO_ITEMS = [
   "Reponer bolsas",
   "Reponer café"
 ];
+const INVENTARIO_ITEMS = INVENTARIO_FIJOS.concat(INVENTARIO_CONSUMIBLES); // orden/validación
+function esConsumibleInv(item) { return INVENTARIO_CONSUMIBLES.indexOf(item) !== -1; }
 const INVENTARIO_SHEET    = "Inventario Deptos";
-const INVENTARIO_HEADERS  = ["Edificio", "Depto", "Item", "Cantidad"];
+const INVENTARIO_HEADERS  = ["Edificio", "Depto", "Item", "Cantidad", "SinStock"];
 const CONTROL_INV_SHEET   = "Control Inventario";
 const CONTROL_INV_HEADERS = ["ID", "Edificio", "Depto", "Fecha", "Hora", "Quién", "Detalle", "Faltantes"];
 function esItemInventario(item) { return INVENTARIO_ITEMS.indexOf(item) !== -1; }
@@ -1306,6 +1322,11 @@ function getInventarioSheet() {
     sheet.getRange(1, 1, 1, INVENTARIO_HEADERS.length)
       .setBackground("#0a7d5a").setFontColor("white").setFontWeight("bold");
     sheet.setFrozenRows(1);
+  } else if ((sheet.getRange(1, INVENTARIO_HEADERS.length).getValue() || "").toString().trim() === "") {
+    // Hoja vieja (4 columnas): agrega el header "SinStock" sin tocar los datos.
+    sheet.getRange(1, INVENTARIO_HEADERS.length)
+      .setValue(INVENTARIO_HEADERS[INVENTARIO_HEADERS.length - 1])
+      .setBackground("#0a7d5a").setFontColor("white").setFontWeight("bold");
   }
   return sheet;
 }
@@ -3715,16 +3736,24 @@ function doGet(e) {
       const visibles = esAdm ? CLIENTE_EDIFICIOS : edificiosDeCliente(p.admin);
       const scope = {};
       visibles.forEach(function (e) { scope[e.nombre] = true; });
-      const data = {}; // "edificio||depto" -> { cant:{item:n}, control:{...}|null }
+      const data = {}; // "edificio||depto" -> { cant:{item:n}, sinStock:{item:true}, control:{...}|null }
+      const sinStockList = []; // consumibles marcados sin stock (para la lista de compra del admin)
       const inv = getInventarioSheet();
       if (inv.getLastRow() > 1) {
         const rows = inv.getRange(2, 1, inv.getLastRow() - 1, INVENTARIO_HEADERS.length).getValues();
         rows.forEach(function (r) {
           const ed = (r[0] || "").toString();
           if (!scope[ed]) return;
-          const key = ed + "||" + (r[1] || "").toString();
-          (data[key] = data[key] || { cant: {}, control: null });
-          data[key].cant[(r[2] || "").toString()] = Number(r[3]) || 0;
+          const depto = (r[1] || "").toString();
+          const item  = (r[2] || "").toString();
+          const key = ed + "||" + depto;
+          (data[key] = data[key] || { cant: {}, sinStock: {}, control: null });
+          data[key].cant[item] = Number(r[3]) || 0;
+          const sin = (r[4] || "").toString().trim();
+          if (sin) {
+            data[key].sinStock[item] = sin;
+            sinStockList.push({ edificio: ed, depto: depto, item: item, desde: sin });
+          }
         });
       }
       // Último control por depto (hoja append-only: la última fila gana).
@@ -3735,13 +3764,51 @@ function doGet(e) {
           const ed = (r[1] || "").toString();
           if (!scope[ed]) return;
           const key = ed + "||" + (r[2] || "").toString();
-          (data[key] = data[key] || { cant: {}, control: null });
+          (data[key] = data[key] || { cant: {}, sinStock: {}, control: null });
           let detalle = [];
           try { detalle = JSON.parse(r[6] || "[]") || []; } catch (e) {}
           data[key].control = { fecha: r[3], hora: r[4], quien: r[5], detalle: detalle, faltantes: r[7] };
         });
       }
-      return jsonOut({ status: "ok", items: INVENTARIO_ITEMS, data: data });
+      // Lista de compra: agrupada por ítem (cuántos deptos lo pidieron).
+      sinStockList.sort(function (a, b) {
+        return (a.item.localeCompare(b.item)) || (a.depto.localeCompare(b.depto));
+      });
+      return jsonOut({ status: "ok", items: INVENTARIO_ITEMS,
+                       itemsFijos: INVENTARIO_FIJOS, itemsConsumibles: INVENTARIO_CONSUMIBLES,
+                       data: data, sinStock: sinStockList });
+    } catch (err) {
+      return jsonOut({ status: "error", message: err.toString() });
+    }
+  }
+
+  // ---- Marcar/desmarcar un consumible como "sin stock" en un depto (solo admin). ----
+  if (p.action === "marcarSinStock" && p.edificio && p.depto && p.item) {
+    if (!checkAdmin(p.admin, p.hash)) return jsonOut({ status: "error", message: "No autorizado" });
+    try {
+      if (!edificioConDepto(p.edificio, p.depto)) return jsonOut({ status: "error", message: "Edificio o depto inválido" });
+      if (!esConsumibleInv(p.item)) return jsonOut({ status: "error", message: "Ese ítem no es un consumible" });
+      const sin = (p.sin === true || p.sin === "true" || p.sin === "1");
+      const marca = sin ? Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy") : "";
+      const inv = getInventarioSheet();
+      let fila = 0;
+      if (inv.getLastRow() > 1) {
+        const rows = inv.getRange(2, 1, inv.getLastRow() - 1, 3).getValues();
+        for (let i = 0; i < rows.length; i++) {
+          if ((rows[i][0] || "").toString() === p.edificio &&
+              (rows[i][1] || "").toString() === p.depto &&
+              (rows[i][2] || "").toString() === p.item) { fila = i + 2; break; }
+        }
+      }
+      if (!fila) {
+        // Todavía no hay fila para este ítem (sin cantidad declarada): la crea en 0.
+        fila = inv.getLastRow() + 1;
+        inv.getRange(fila, 1, 1, INVENTARIO_HEADERS.length).setNumberFormat("@")
+          .setValues([[p.edificio, p.depto, p.item, "0", marca]]);
+      } else {
+        inv.getRange(fila, 5).setNumberFormat("@").setValue(marca);
+      }
+      return jsonOut({ status: "ok" });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
     }
@@ -3776,7 +3843,7 @@ function doGet(e) {
         if (isNaN(n) || n < 0) n = 0;
         if (n > 9999) n = 9999;
         if (idx[item]) inv.getRange(idx[item], 4).setNumberFormat("@").setValue(String(n));
-        else nuevas.push([p.edificio, p.depto, item, String(n)]);
+        else nuevas.push([p.edificio, p.depto, item, String(n), ""]);
       });
       if (nuevas.length) {
         const start = inv.getLastRow() + 1;
@@ -3806,8 +3873,10 @@ function doGet(e) {
           }
         });
       }
+      // El control al limpiar es solo de la DOTACIÓN FIJA (los consumibles se
+      // gastan; su faltante se avisa con el botón "sin stock", no acá).
       const detalle = [], faltantes = [];
-      INVENTARIO_ITEMS.forEach(function (item) {
+      INVENTARIO_FIJOS.forEach(function (item) {
         const d = decl[item] || 0;
         let e = parseInt(enc[item], 10);
         if (isNaN(e) || e < 0) e = 0;
