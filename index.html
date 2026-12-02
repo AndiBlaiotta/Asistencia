@@ -5110,18 +5110,113 @@
     return { bg: "#d1fae5", fg: "#065f46", lbl: "Servicio libre" };
   }
 
-  // Genera y descarga la planilla como EXCEL (HTML-tabla con extensión .xls, que
-  // Excel abre con columnas separadas + formato). Banda por empleado, zebra por día
-  // y color por tipo de novedad. `st` = { emp, periodo, desde, hasta }.
+  // ===== Generador de XLSX nativo (OOXML) en JS puro, sin librerías =====
+  // Produce un .xlsx REAL (ZIP sin compresión + XML) que Excel abre sin el cartel
+  // de "formato y extensión no coinciden". Soporta estilos (fondo/fuente/bordes).
+  const _crcTable = (() => { let c, t = []; for (let n = 0; n < 256; n++) { c = n; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1); t[n] = c >>> 0; } return t; })();
+  function _crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = _crcTable[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+  function _bytes(s) { return new TextEncoder().encode(s); }
+  function _zipStore(files) {
+    const chunks = [], central = []; let offset = 0;
+    const u16 = n => [n & 0xFF, (n >>> 8) & 0xFF];
+    const u32 = n => [n & 0xFF, (n >>> 8) & 0xFF, (n >>> 16) & 0xFF, (n >>> 24) & 0xFF];
+    files.forEach(f => {
+      const nameB = _bytes(f.name), data = f.data, crc = _crc32(data);
+      chunks.push(new Uint8Array([].concat(u32(0x04034b50), u16(20), u16(0), u16(0), u16(0), u16(0), u32(crc), u32(data.length), u32(data.length), u16(nameB.length), u16(0))), nameB, data);
+      central.push(new Uint8Array([].concat(u32(0x02014b50), u16(20), u16(20), u16(0), u16(0), u16(0), u16(0), u32(crc), u32(data.length), u32(data.length), u16(nameB.length), u16(0), u16(0), u16(0), u16(0), u32(0), u32(offset))), nameB);
+      offset += 30 + nameB.length + data.length;
+    });
+    let cenLen = 0; central.forEach(c => cenLen += c.length);
+    const eocd = new Uint8Array([].concat(u32(0x06054b50), u16(0), u16(0), u16(files.length), u16(files.length), u32(cenLen), u32(offset), u16(0)));
+    const all = chunks.concat(central, [eocd]);
+    let total = 0; all.forEach(a => total += a.length);
+    const out = new Uint8Array(total); let p = 0; all.forEach(a => { out.set(a, p); p += a.length; });
+    return out;
+  }
+  // Registro de estilos (dedup). style(o) -> índice de cellXf. o={bg,color,bold,sz,align,numFmt}
+  function _xlsStyles() {
+    const fonts = ['<font><sz val="11"/><name val="Calibri"/></font>'];
+    const fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>'];
+    const borders = ['<border/>', '<border><left style="thin"><color rgb="FFD0D7DE"/></left><right style="thin"><color rgb="FFD0D7DE"/></right><top style="thin"><color rgb="FFD0D7DE"/></top><bottom style="thin"><color rgb="FFD0D7DE"/></bottom></border>'];
+    const xfs = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'];
+    const cache = {};
+    const fontIdx = (bold, color, sz) => { const k = 'f|' + bold + '|' + (color || '') + '|' + (sz || 11); if (cache[k] != null) return cache[k]; fonts.push('<font><sz val="' + (sz || 11) + '"/><name val="Calibri"/>' + (bold ? '<b/>' : '') + (color ? '<color rgb="FF' + color + '"/>' : '') + '</font>'); return cache[k] = fonts.length - 1; };
+    const fillIdx = bg => { if (!bg) return 0; const k = 'l|' + bg; if (cache[k] != null) return cache[k]; fills.push('<fill><patternFill patternType="solid"><fgColor rgb="FF' + bg + '"/></patternFill></fill>'); return cache[k] = fills.length - 1; };
+    function style(o) {
+      o = o || {};
+      const fi = fontIdx(!!o.bold, o.color, o.sz), li = fillIdx(o.bg), bi = o.border === false ? 0 : 1;
+      const numId = o.numFmt === '0.00' ? 2 : (o.numFmt === 'text' ? 49 : 0);
+      const k = 'x|' + fi + '|' + li + '|' + bi + '|' + numId + '|' + (o.align || '');
+      if (cache[k] != null) return cache[k];
+      xfs.push('<xf numFmtId="' + numId + '" fontId="' + fi + '" fillId="' + li + '" borderId="' + bi + '" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"' + (o.align ? ' horizontal="' + o.align + '"' : '') + ' wrapText="1"/></xf>');
+      return cache[k] = xfs.length - 1;
+    }
+    const xml = () => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="' + fonts.length + '">' + fonts.join('') + '</fonts><fills count="' + fills.length + '">' + fills.join('') + '</fills><borders count="' + borders.length + '">' + borders.join('') + '</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="' + xfs.length + '">' + xfs.join('') + '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+    return { style, xml };
+  }
+  function _colName(n) { let s = ''; n++; while (n > 0) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); } return s; }
+  function _escXml(v) { return (v == null ? '' : String(v)).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  // rows: [[{v,s,n?},...]] ; merges: ["A1:I1"]; colW: anchos; freezeRows: nº filas a congelar
+  function _buildSheet(rows, merges, colW, freezeRows) {
+    let sd = '';
+    rows.forEach((row, ri) => {
+      let cells = '';
+      row.forEach((cell, ci) => {
+        if (!cell) return;
+        const ref = _colName(ci) + (ri + 1), s = cell.s != null ? ' s="' + cell.s + '"' : '';
+        if (cell.n) cells += '<c r="' + ref + '"' + s + '><v>' + cell.v + '</v></c>';
+        else if (cell.v === '' || cell.v == null) cells += '<c r="' + ref + '"' + s + '/>';
+        else cells += '<c r="' + ref + '"' + s + ' t="inlineStr"><is><t xml:space="preserve">' + _escXml(cell.v) + '</t></is></c>';
+      });
+      sd += '<row r="' + (ri + 1) + '">' + cells + '</row>';
+    });
+    const cols = colW ? '<cols>' + colW.map((w, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>').join('') + '</cols>' : '';
+    const mc = (merges && merges.length) ? '<mergeCells count="' + merges.length + '">' + merges.map(m => '<mergeCell ref="' + m + '"/>').join('') + '</mergeCells>' : '';
+    const pane = freezeRows ? '<pane ySplit="' + freezeRows + '" topLeftCell="A' + (freezeRows + 1) + '" activePane="bottomLeft" state="frozen"/>' : '';
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0">' + pane + '</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>' + cols + '<sheetData>' + sd + '</sheetData>' + mc + '</worksheet>';
+  }
+  function _buildXlsx(sheetXml, stylesXml) {
+    return _zipStore([
+      { name: '[Content_Types].xml', data: _bytes('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>') },
+      { name: '_rels/.rels', data: _bytes('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>') },
+      { name: 'xl/workbook.xml', data: _bytes('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Novedades" sheetId="1" r:id="rId1"/></sheets></workbook>') },
+      { name: 'xl/_rels/workbook.xml.rels', data: _bytes('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>') },
+      { name: 'xl/styles.xml', data: _bytes(stylesXml) },
+      { name: 'xl/worksheets/sheet1.xml', data: _bytes(sheetXml) }
+    ]);
+  }
+
+  // Genera y descarga la planilla de novedades como .xlsx REAL. Fila de título +
+  // leyenda de colores + encabezado; banda verde por empleado; zebra por día; color
+  // por tipo de novedad en la columna "Tipo". `st` = { emp, periodo, desde, hasta }.
   function exportarNovedadesExcel(st) {
     const records = adminNovedadesCache || [];
     const recEmp = st.emp ? records.filter(r => r.empleado === st.emp) : records;
     const dec = min => Math.round(min / 60 * 100) / 100;
-    const numAR = n => (n === "" || n == null) ? "" : String(n).replace(".", ","); // decimal con coma (es-AR)
-    const cols = ["Mes", "Fecha", "Día", "Tipo", "Servicio", "Desde", "Hasta", "Detalle", "Horas"];
-    const nCols = cols.length;
+    const hex = c => (c || "").replace("#", "").toUpperCase();
+    const S = _xlsStyles();
+    const colNames = ["Mes", "Fecha", "Día", "Tipo", "Servicio", "Desde", "Hasta", "Detalle", "Horas"];
+    const nCols = colNames.length;
+    const stTitle = S.style({ bold: true, sz: 14 });
+    const stHead  = S.style({ bold: true, color: "FFFFFF", bg: "0A7D5A", align: "left" });
+    const stBand  = S.style({ bold: true, color: "FFFFFF", bg: "0A7D5A", sz: 12 });
+    const txt    = bg => S.style({ numFmt: "text", bg });
+    const bold   = bg => S.style({ numFmt: "text", bold: true, bg });
+    const center = bg => S.style({ numFmt: "text", align: "center", bg });
+    const num    = bg => S.style({ numFmt: "0.00", align: "right", bg });
+    const tipoSt = cat => S.style({ bold: true, bg: hex(cat.bg), color: hex(cat.fg) });
 
-    let body = "";
+    const rows = [], merges = [];
+    const periodoTxt = st.periodo === "all" ? "Todos los meses" : mesLabel(st.periodo);
+    rows.push([{ v: `Planilla de novedades${st.emp ? " · " + st.emp : ""} · ${periodoTxt}`, s: stTitle }]);
+    merges.push("A1:" + _colName(nCols - 1) + "1");
+    const legendCats = [["#ffedd5", "#9a3412", "Feriado"], ["#dbeafe", "#1e40af", "Domingo"],
+      ["#d1fae5", "#065f46", "Servicio libre"], ["#ede9fe", "#6d28d9", "Tiempo extra"],
+      ["#fef3c7", "#92400e", "Excedente semanal"], ["#fdecea", "#b91c1c", "Falta / sin fichar"],
+      ["#eef2f7", "#475569", "Licencia"]];
+    rows.push(legendCats.map(l => ({ v: l[2], s: S.style({ bold: true, bg: hex(l[0]), color: hex(l[1]) }) })));
+    rows.push(colNames.map(c => ({ v: c, s: stHead })));
+
     recEmp.forEach(r => {
       const nf = novedadesFiltradas(r, st);
       const filas = [];
@@ -5134,68 +5229,50 @@
         filas.push({ mes: mesLabel(mesKey(d.fecha)), fecha: d.fecha, dia: diaSemanaNombre(d.fecha),
           tipo: d.tipo, servicio: d.servicio,
           desde: d.desde == null ? "" : minAHHMM(d.desde), hasta: d.hasta == null ? "" : minAHHMM(d.hasta),
-          detalle: detalle, horas: d.minutos ? dec(d.minutos) : "", sortk: fechaKey(d.fecha) });
+          detalle, horas: d.minutos ? dec(d.minutos) : "", sortk: fechaKey(d.fecha) });
       });
       nf.tiempoExtra.forEach(t => filas.push({ mes: mesLabel(mesKey(t.fecha)), fecha: t.fecha, dia: diaSemanaNombre(t.fecha),
         tipo: "Tiempo extra", servicio: t.servicio, desde: "", hasta: "", detalle: fmtMinutos(t.minutos), horas: dec(t.minutos), sortk: fechaKey(t.fecha) }));
       nf.excedente.forEach(e => filas.push({ mes: mesLabel(e.mes), fecha: "", dia: "", tipo: "Excedente semanal",
         servicio: "", desde: "", hasta: "", detalle: fmtMinutos(e.horas * 60), horas: e.horas, sortk: 9e15 }));
 
-      body += `<tr><td colspan="${nCols}" style="background:#0a7d5a;color:#ffffff;font-weight:bold;font-size:13px;">👤 ${escHtml(r.empleado)}</td></tr>`;
+      rows.push([{ v: "👤 " + r.empleado, s: stBand }]);
+      merges.push("A" + rows.length + ":" + _colName(nCols - 1) + rows.length);
       if (!filas.length) {
-        body += `<tr><td colspan="${nCols}" style="color:#6b7280;font-style:italic;">Sin novedades en el período</td></tr>`;
+        rows.push([{ v: "Sin novedades en el período", s: txt() }]);
+        merges.push("A" + rows.length + ":" + _colName(nCols - 1) + rows.length);
         return;
       }
       filas.sort((a, b) => a.sortk - b.sortk);
       let lastFecha = null, zebra = true;
       filas.forEach(f => {
         if (f.fecha !== lastFecha) { zebra = !zebra; lastFecha = f.fecha; }
-        const c = novCategoria(f.tipo, f.detalle);
-        const bg = zebra ? "#f6f8fa" : "#ffffff";
-        body += `<tr>`
-          + `<td style="background:${bg};">${escHtml(f.mes)}</td>`
-          + `<td style="background:${bg};font-weight:bold;">${escHtml(f.fecha)}</td>`
-          + `<td style="background:${bg};">${escHtml(f.dia)}</td>`
-          + `<td style="background:${c.bg};color:${c.fg};font-weight:bold;">${escHtml(f.tipo)}</td>`
-          + `<td style="background:${bg};">${escHtml(f.servicio)}</td>`
-          + `<td style="background:${bg};text-align:center;">${escHtml(f.desde)}</td>`
-          + `<td style="background:${bg};text-align:center;">${escHtml(f.hasta)}</td>`
-          + `<td style="background:${bg};color:${c.fg};">${escHtml(f.detalle)}</td>`
-          + `<td style="background:${bg};text-align:right;mso-number-format:'0.00';">${numAR(f.horas)}</td>`
-          + `</tr>`;
+        const bg = zebra ? "F6F8FA" : undefined;
+        const cat = novCategoria(f.tipo, f.detalle);
+        rows.push([
+          { v: f.mes, s: txt(bg) },
+          { v: f.fecha, s: bold(bg) },
+          { v: f.dia, s: txt(bg) },
+          { v: f.tipo, s: tipoSt(cat) },
+          { v: f.servicio, s: txt(bg) },
+          { v: f.desde, s: center(bg) },
+          { v: f.hasta, s: center(bg) },
+          { v: f.detalle, s: txt(bg) },
+          f.horas === "" ? { v: "", s: txt(bg) } : { v: f.horas, n: 1, s: num(bg) }
+        ]);
       });
     });
 
-    const periodoTxt = st.periodo === "all" ? "Todos los meses" : mesLabel(st.periodo);
-    const titulo = `Planilla de novedades${st.emp ? " · " + st.emp : ""} · ${periodoTxt}`;
-    const legendCats = [["#ffedd5", "#9a3412", "Feriado"], ["#dbeafe", "#1e40af", "Domingo"],
-      ["#d1fae5", "#065f46", "Servicio libre"], ["#ede9fe", "#6d28d9", "Tiempo extra"],
-      ["#fef3c7", "#92400e", "Excedente semanal"], ["#fdecea", "#b91c1c", "Falta / sin fichar"],
-      ["#eef2f7", "#475569", "Licencia"]];
-    const legend = `<tr><td colspan="${nCols}">`
-      + legendCats.map(l => `<span style="background:${l[0]};color:${l[1]};font-weight:bold;padding:2px 6px;margin-right:6px;">${l[2]}</span>`).join("")
-      + `</td></tr>`;
-    const header = `<tr>` + cols.map(c => `<th style="background:#0a7d5a;color:#ffffff;font-weight:bold;text-align:left;">${c}</th>`).join("") + `</tr>`;
-
-    const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">`
-      + `<head><meta charset="utf-8"><!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>Novedades</x:Name>`
-      + `<x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->`
-      + `<style>td,th{border:1px solid #d0d7de;font-family:Calibri,Arial,sans-serif;font-size:11px;padding:3px 7px;mso-number-format:'\\@';vertical-align:middle;}</style></head><body>`
-      + `<table border="1" cellspacing="0" cellpadding="0">`
-      + `<tr><td colspan="${nCols}" style="font-size:15px;font-weight:bold;border:none;">${escHtml(titulo)}</td></tr>`
-      + `<tr><td colspan="${nCols}" style="border:none;height:4px;"></td></tr>`
-      + legend
-      + `<tr><td colspan="${nCols}" style="border:none;height:4px;"></td></tr>`
-      + header + body + `</table></body></html>`;
-
-    const blob = new Blob(["﻿" + html], { type: "application/vnd.ms-excel;charset=utf-8;" });
+    const sheet = _buildSheet(rows, merges, [13, 12, 11, 20, 18, 8, 8, 26, 8], 3);
+    const bytes = _buildXlsx(sheet, S.xml());
+    const blob = new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
     const url = URL.createObjectURL(blob);
     const suf = st.periodo === "all" ? "todos"
               : st.periodo === "rango" ? `${st.desde || "inicio"}_a_${st.hasta || "hoy"}`
               : st.periodo;
     const a = document.createElement("a");
     a.href = url;
-    a.download = `novedades_${st.emp ? st.emp.replace(/\s+/g, "-") + "_" : ""}${suf}.xls`;
+    a.download = `novedades_${st.emp ? st.emp.replace(/\s+/g, "-") + "_" : ""}${suf}.xlsx`;
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     URL.revokeObjectURL(url);
   }
