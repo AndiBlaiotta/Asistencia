@@ -1204,7 +1204,7 @@
     <div class="modal-sub" id="modal-mes-nov-sub"></div>
     <label for="modal-mes-nov-sel">¿De qué mes necesitás las novedades?</label>
     <select id="modal-mes-nov-sel"></select>
-    <button class="btn btn-primary" style="margin-top:14px;" onclick="confirmarDescargaNovedades()">⬇️ Descargar CSV</button>
+    <button class="btn btn-primary" style="margin-top:14px;" onclick="confirmarDescargaNovedades()">⬇️ Descargar Excel</button>
     <button class="btn btn-cambiar" onclick="cerrarDescargaNovedades()">Cancelar</button>
   </div>
 </div>
@@ -4999,7 +4999,7 @@
        ...(r.tiempoExtra || []).map(t => mesKey(t.fecha))]))]
       .filter(k => k && k !== "0000-00").sort().reverse();
     const barHtml = filtroBarHtml("nov", st, { empleados, meses: mesesSet });
-    const dlHtml = `<button class="btn btn-primary" style="margin-bottom:12px;" onclick="abrirDescargaNovedades()">⬇️ Descargar planilla (CSV)</button>`;
+    const dlHtml = `<button class="btn btn-primary" style="margin-bottom:12px;" onclick="abrirDescargaNovedades()">⬇️ Descargar planilla (Excel)</button>`;
 
     const cuerpo = recEmp.map(r => {
       const nf = novedadesFiltradas(r, st);
@@ -5090,49 +5090,112 @@
   function confirmarDescargaNovedades() {
     const mes = document.getElementById("modal-mes-nov-sel").value;
     cerrarDescargaNovedades();
-    exportarNovedadesCSV({ emp: filtroState("nov").emp, periodo: mes, desde: "", hasta: "" });
+    exportarNovedadesExcel({ emp: filtroState("nov").emp, periodo: mes, desde: "", hasta: "" });
   }
 
-  // Genera y descarga la planilla como CSV con BOM para que Excel/Google Sheets
-  // respeten los acentos. Un empleado sin novedades en el período sale igual con
-  // "Sin novedades". `st` = { emp, periodo, desde, hasta }.
-  function exportarNovedadesCSV(st) {
+  // Escape para HTML (texto dentro de celdas Excel).
+  function escHtml(v) {
+    return (v == null ? "" : String(v)).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  // Color (fondo + texto) de la celda "Tipo" según la categoría de la novedad.
+  function novCategoria(tipo, detalle) {
+    const t = ((tipo || "") + " " + (detalle || "")).toLowerCase();
+    if (/falt|no trabaj|sin salida|sin entrada/.test(t)) return { bg: "#fdecea", fg: "#b91c1c", lbl: "Falta / sin fichar" };
+    if (/licencia/.test(t))  return { bg: "#eef2f7", fg: "#475569", lbl: "Licencia" };
+    if (/excedente/.test(t)) return { bg: "#fef3c7", fg: "#92400e", lbl: "Excedente semanal" };
+    if (/tiempo extra/.test(t)) return { bg: "#ede9fe", fg: "#6d28d9", lbl: "Tiempo extra" };
+    if (/feriado/.test(t))   return { bg: "#ffedd5", fg: "#9a3412", lbl: "Feriado" };
+    if (/domingo/.test(t))   return { bg: "#dbeafe", fg: "#1e40af", lbl: "Domingo" };
+    return { bg: "#d1fae5", fg: "#065f46", lbl: "Servicio libre" };
+  }
+
+  // Genera y descarga la planilla como EXCEL (HTML-tabla con extensión .xls, que
+  // Excel abre con columnas separadas + formato). Banda por empleado, zebra por día
+  // y color por tipo de novedad. `st` = { emp, periodo, desde, hasta }.
+  function exportarNovedadesExcel(st) {
     const records = adminNovedadesCache || [];
     const recEmp = st.emp ? records.filter(r => r.empleado === st.emp) : records;
-    const dec = min => Math.round(min / 60 * 100) / 100; // horas decimales (punto)
-    const rows = [["Empleado", "Mes", "Fecha", "Día", "Tipo", "Servicio", "Desde", "Hasta", "Tiempo", "Horas"]];
+    const dec = min => Math.round(min / 60 * 100) / 100;
+    const numAR = n => (n === "" || n == null) ? "" : String(n).replace(".", ","); // decimal con coma (es-AR)
+    const cols = ["Mes", "Fecha", "Día", "Tipo", "Servicio", "Desde", "Hasta", "Detalle", "Horas"];
+    const nCols = cols.length;
+
+    let body = "";
     recEmp.forEach(r => {
       const nf = novedadesFiltradas(r, st);
-      if (!nf.dias.length && !nf.excedente.length && !nf.tiempoExtra.length) {
-        rows.push([r.empleado, "", "", "", "Sin novedades", "", "", "", "", ""]);
+      const filas = [];
+      nf.dias.forEach(d => {
+        const detalle = d.licencia ? ("Licencia: " + (d.licenciaTipo || "Vacaciones"))
+          : d.noTrabajado ? "No trabajó"
+          : d.falta === "salida" ? "Sin salida"
+          : d.falta === "entrada" ? "Sin entrada"
+          : fmtMinutos(d.minutos);
+        filas.push({ mes: mesLabel(mesKey(d.fecha)), fecha: d.fecha, dia: diaSemanaNombre(d.fecha),
+          tipo: d.tipo, servicio: d.servicio,
+          desde: d.desde == null ? "" : minAHHMM(d.desde), hasta: d.hasta == null ? "" : minAHHMM(d.hasta),
+          detalle: detalle, horas: d.minutos ? dec(d.minutos) : "", sortk: fechaKey(d.fecha) });
+      });
+      nf.tiempoExtra.forEach(t => filas.push({ mes: mesLabel(mesKey(t.fecha)), fecha: t.fecha, dia: diaSemanaNombre(t.fecha),
+        tipo: "Tiempo extra", servicio: t.servicio, desde: "", hasta: "", detalle: fmtMinutos(t.minutos), horas: dec(t.minutos), sortk: fechaKey(t.fecha) }));
+      nf.excedente.forEach(e => filas.push({ mes: mesLabel(e.mes), fecha: "", dia: "", tipo: "Excedente semanal",
+        servicio: "", desde: "", hasta: "", detalle: fmtMinutos(e.horas * 60), horas: e.horas, sortk: 9e15 }));
+
+      body += `<tr><td colspan="${nCols}" style="background:#0a7d5a;color:#ffffff;font-weight:bold;font-size:13px;">👤 ${escHtml(r.empleado)}</td></tr>`;
+      if (!filas.length) {
+        body += `<tr><td colspan="${nCols}" style="color:#6b7280;font-style:italic;">Sin novedades en el período</td></tr>`;
         return;
       }
-      nf.dias.forEach(d => rows.push([
-        r.empleado, mesLabel(mesKey(d.fecha)), d.fecha, diaSemanaNombre(d.fecha),
-        d.tipo, d.servicio,
-        d.desde == null ? "" : minAHHMM(d.desde),
-        d.hasta == null ? "" : minAHHMM(d.hasta),
-        d.licencia ? ("licencia: " + (d.licenciaTipo || "Vacaciones")) : d.noTrabajado ? "no trabajó" : d.falta === "salida" ? "sin salida" : d.falta === "entrada" ? "sin entrada" : fmtMinutos(d.minutos),
-        d.minutos ? dec(d.minutos) : ""
-      ]));
-      nf.tiempoExtra.forEach(t => rows.push([
-        r.empleado, mesLabel(mesKey(t.fecha)), t.fecha, diaSemanaNombre(t.fecha),
-        "Tiempo extra", t.servicio, "", "", fmtMinutos(t.minutos), dec(t.minutos)
-      ]));
-      nf.excedente.forEach(e => rows.push([
-        r.empleado, mesLabel(e.mes), "", "", "Excedente semanal", "", "", "",
-        fmtMinutos(e.horas * 60), e.horas
-      ]));
+      filas.sort((a, b) => a.sortk - b.sortk);
+      let lastFecha = null, zebra = true;
+      filas.forEach(f => {
+        if (f.fecha !== lastFecha) { zebra = !zebra; lastFecha = f.fecha; }
+        const c = novCategoria(f.tipo, f.detalle);
+        const bg = zebra ? "#f6f8fa" : "#ffffff";
+        body += `<tr>`
+          + `<td style="background:${bg};">${escHtml(f.mes)}</td>`
+          + `<td style="background:${bg};font-weight:bold;">${escHtml(f.fecha)}</td>`
+          + `<td style="background:${bg};">${escHtml(f.dia)}</td>`
+          + `<td style="background:${c.bg};color:${c.fg};font-weight:bold;">${escHtml(f.tipo)}</td>`
+          + `<td style="background:${bg};">${escHtml(f.servicio)}</td>`
+          + `<td style="background:${bg};text-align:center;">${escHtml(f.desde)}</td>`
+          + `<td style="background:${bg};text-align:center;">${escHtml(f.hasta)}</td>`
+          + `<td style="background:${bg};color:${c.fg};">${escHtml(f.detalle)}</td>`
+          + `<td style="background:${bg};text-align:right;mso-number-format:'0.00';">${numAR(f.horas)}</td>`
+          + `</tr>`;
+      });
     });
-    const csv = "﻿" + rows.map(row => row.map(csvCampo).join(",")).join("\r\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+
+    const periodoTxt = st.periodo === "all" ? "Todos los meses" : mesLabel(st.periodo);
+    const titulo = `Planilla de novedades${st.emp ? " · " + st.emp : ""} · ${periodoTxt}`;
+    const legendCats = [["#ffedd5", "#9a3412", "Feriado"], ["#dbeafe", "#1e40af", "Domingo"],
+      ["#d1fae5", "#065f46", "Servicio libre"], ["#ede9fe", "#6d28d9", "Tiempo extra"],
+      ["#fef3c7", "#92400e", "Excedente semanal"], ["#fdecea", "#b91c1c", "Falta / sin fichar"],
+      ["#eef2f7", "#475569", "Licencia"]];
+    const legend = `<tr><td colspan="${nCols}">`
+      + legendCats.map(l => `<span style="background:${l[0]};color:${l[1]};font-weight:bold;padding:2px 6px;margin-right:6px;">${l[2]}</span>`).join("")
+      + `</td></tr>`;
+    const header = `<tr>` + cols.map(c => `<th style="background:#0a7d5a;color:#ffffff;font-weight:bold;text-align:left;">${c}</th>`).join("") + `</tr>`;
+
+    const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">`
+      + `<head><meta charset="utf-8"><!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>Novedades</x:Name>`
+      + `<x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->`
+      + `<style>td,th{border:1px solid #d0d7de;font-family:Calibri,Arial,sans-serif;font-size:11px;padding:3px 7px;mso-number-format:'\\@';vertical-align:middle;}</style></head><body>`
+      + `<table border="1" cellspacing="0" cellpadding="0">`
+      + `<tr><td colspan="${nCols}" style="font-size:15px;font-weight:bold;border:none;">${escHtml(titulo)}</td></tr>`
+      + `<tr><td colspan="${nCols}" style="border:none;height:4px;"></td></tr>`
+      + legend
+      + `<tr><td colspan="${nCols}" style="border:none;height:4px;"></td></tr>`
+      + header + body + `</table></body></html>`;
+
+    const blob = new Blob(["﻿" + html], { type: "application/vnd.ms-excel;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const suf = st.periodo === "all" ? "todos"
               : st.periodo === "rango" ? `${st.desde || "inicio"}_a_${st.hasta || "hoy"}`
               : st.periodo;
     const a = document.createElement("a");
     a.href = url;
-    a.download = `novedades_${st.emp ? st.emp.replace(/\s+/g, "-") + "_" : ""}${suf}.csv`;
+    a.download = `novedades_${st.emp ? st.emp.replace(/\s+/g, "-") + "_" : ""}${suf}.xls`;
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     URL.revokeObjectURL(url);
   }
