@@ -3681,7 +3681,7 @@ function doGet(e) {
       const row = sheet.getLastRow() + 1;
       sheet.getRange(row, 1, 1, SOLICITUDES_HEADERS.length).setNumberFormat("@")
         .setValues([[id, p.edificio, p.depto, "Pendiente", p.fecha, desde, hasta,
-                     tareas.join(" | "), (p.nota || "").toString().trim(), now, "", ""]]);
+                     tareas.join(" | "), (p.nota || "").toString().trim(), now, "", "", "", ""]]);
       return jsonOut({ status: "ok", id: id });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
