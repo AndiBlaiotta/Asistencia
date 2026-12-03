@@ -485,6 +485,24 @@ function leerAuth() {
   return { sheet, map };
 }
 
+// Mapa de Auth CACHEADO (solo lectura, para verificarUsuario/checkAuth). Evita
+// abrir el Google Sheet en CADA request autenticado (el login y todo checkAuth lo
+// llaman) — eso era el cuello de botella bajo contención de la planilla. TTL corto;
+// se invalida al cambiar una contraseña (ver guardarCredencial). 2026-12-03.
+const AUTH_CACHE_KEY = "authmap_v1";
+const AUTH_CACHE_TTL = 60; // segundos
+function leerAuthMapCached() {
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get(AUTH_CACHE_KEY);
+  if (hit) { try { return JSON.parse(hit); } catch (e) { /* cae a releer */ } }
+  const { map } = leerAuth();
+  try { cache.put(AUTH_CACHE_KEY, JSON.stringify(map), AUTH_CACHE_TTL); } catch (e) { /* noop */ }
+  return map;
+}
+function invalidarAuthCache() {
+  try { CacheService.getScriptCache().remove(AUTH_CACHE_KEY); } catch (e) { /* noop */ }
+}
+
 function passwordVencida(fechaStr) {
   const m = (fechaStr || "").toString().match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!m) return true; // sin fecha válida -> tratar como vencida
@@ -496,7 +514,7 @@ function passwordVencida(fechaStr) {
 // Verifica la credencial de un usuario. Devuelve { ok, mustChange }.
 function verificarUsuario(usuario, clientHash) {
   if (!usuario || !clientHash) return { ok: false };
-  const { map } = leerAuth();
+  const map = leerAuthMapCached();   // cacheado: no abre el Sheet en cada request
   const entry = map[usuario];
 
   if (entry && entry.cred) {
@@ -570,6 +588,7 @@ function guardarCredencial(usuario, cred) {
   sheet.getRange(row, 2).setNumberFormat("@").setValue(cred);
   sheet.getRange(row, 3).setNumberFormat("@").setValue(hoy);
   sheet.getRange(row, 4).setValue(false);
+  invalidarAuthCache(); // el cambio de contraseña debe valer ya, no en 60s
 }
 
 // EJECUTAR A MANO UNA VEZ desde el editor (Run) para inicializar la auth:
