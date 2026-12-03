@@ -1177,6 +1177,14 @@ function getAusenciasSheet() {
 function detectarAusencias(empleado) {
   const servHor = HORARIOS[empleado];
   if (!servHor) return;
+  // Las faltas son de días YA pasados: no cambian minuto a minuto. Recalcular en
+  // cada apertura de la app leía/escribía 4 hojas y trababa la planilla (fichar
+  // quedaba esperando). Se corre como mucho 1 vez cada 10 min por empleado
+  // (CacheService); entre medio, la vista usa lo ya detectado. 2026-12-03.
+  const _cache = CacheService.getScriptCache();
+  const _ck = "ausdet:" + empleado;
+  if (_cache.get(_ck)) return;
+  _cache.put(_ck, "1", 600);
   const tz = Session.getScriptTimeZone();
   const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
 
