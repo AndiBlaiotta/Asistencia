@@ -1731,7 +1731,7 @@
     if (!data || !data.meses.length) { el.innerHTML = ""; return; }
     el.innerHTML = `
       <div class="section-title">Mis horas por mes</div>
-      <div style="font-size:12px;color:var(--gray);margin-bottom:6px;">Contrato: ${data.contrato} hs/semana. Las horas extra son lo trabajado por encima del contrato.</div>
+      <div style="font-size:12px;color:var(--gray);margin-bottom:6px;">Contrato: ${data.contrato} hs/semana (${(data.contrato/6).toFixed(1)} hs/día). Las horas extra son los trabajos fuera de tu agenda (final de obra, etc.) que superan tu cuota diaria.</div>
       ${data.meses.map(m => {
         const notas = [];
         if (m.feriadoDias) notas.push(`🎌 ${m.feriadoDias} feriado${m.feriadoDias > 1 ? "s" : ""} trabajado${m.feriadoDias > 1 ? "s" : ""}`);
@@ -4831,7 +4831,7 @@
 
   // ---------- PLANILLA DE NOVEDADES (admin) ----------
   // Detalle por empleado/mes de feriados, domingos y horas extra trabajadas
-  // (día, servicio, entrada→salida, duración) + excedente semanal por mes.
+  // (día, servicio, entrada→salida, duración) + horas extra (diario) por mes.
   // Los que no tienen nada aparecen igual con "Sin novedades". Se puede filtrar
   // por empleado/período y descargar como CSV (lo que esté filtrado).
   // ---------- SUPERVISIONES (admin) ----------
@@ -5019,7 +5019,9 @@
                     : d.noTrabajado ? "badge-salida"
                     : d.tipo === "Feriado" ? "badge-tarde"
                     : d.tipo === "Domingo" ? "badge-comprado" : "badge-extra";
-        const horaTxt = d.licencia
+        const horaTxt = d.trabajado
+              ? `✅ <b style="color:#16a34a;">trabajó el feriado</b>${d.minutos ? " · " + fmtMinutos(d.minutos) : ""}`
+              : d.licencia
               ? `<b>Licencia otorgada (feriado)</b> · ${tipoLicenciaLabel(d.licenciaTipo)}`
               : d.noTrabajado
               ? `🚫 <b style="color:#dc2626;">no trabajó el feriado</b>`
@@ -5040,8 +5042,8 @@
       const filasEx = nf.excedente.map(e => `
         <div class="hist-row">
           <div>
-            <div class="hr-serv">Excedente semanal · ${mesLabel(e.mes)}</div>
-            <div class="hr-hora">por encima del contrato (${r.contrato} hs/sem) · sin horario</div>
+            <div class="hr-serv">Horas extra · ${mesLabel(e.mes)}</div>
+            <div class="hr-hora">trabajos fuera de agenda por encima de la cuota diaria (${r.contrato}/6 ≈ ${(r.contrato/6).toFixed(1)} hs/día)</div>
           </div>
           <span class="badge badge-entrada">${e.horas} hs</span>
         </div>`).join("");
@@ -5107,7 +5109,7 @@
     const t = ((tipo || "") + " " + (detalle || "")).toLowerCase();
     if (/falt|no trabaj|sin salida|sin entrada/.test(t)) return { bg: "#fdecea", fg: "#b91c1c", lbl: "Falta / sin fichar" };
     if (/licencia/.test(t))  return { bg: "#eef2f7", fg: "#475569", lbl: "Licencia" };
-    if (/excedente/.test(t)) return { bg: "#fef3c7", fg: "#92400e", lbl: "Excedente semanal" };
+    if (/excedente|horas extra/.test(t)) return { bg: "#fef3c7", fg: "#92400e", lbl: "Horas extra" };
     if (/tiempo extra/.test(t)) return { bg: "#ede9fe", fg: "#6d28d9", lbl: "Tiempo extra" };
     if (/feriado/.test(t))   return { bg: "#ffedd5", fg: "#9a3412", lbl: "Feriado" };
     if (/domingo/.test(t))   return { bg: "#dbeafe", fg: "#1e40af", lbl: "Domingo" };
@@ -5216,7 +5218,7 @@
     merges.push("A1:" + _colName(nCols - 1) + "1");
     const legendCats = [["#ffedd5", "#9a3412", "Feriado"], ["#dbeafe", "#1e40af", "Domingo"],
       ["#d1fae5", "#065f46", "Servicio libre"], ["#ede9fe", "#6d28d9", "Tiempo extra"],
-      ["#fef3c7", "#92400e", "Excedente semanal"], ["#fdecea", "#b91c1c", "Falta / sin fichar"],
+      ["#fef3c7", "#92400e", "Horas extra"], ["#fdecea", "#b91c1c", "Falta / sin fichar"],
       ["#eef2f7", "#475569", "Licencia"]];
     rows.push(legendCats.map(l => ({ v: l[2], s: S.style({ bold: true, bg: hex(l[0]), color: hex(l[1]) }) })));
     rows.push(colNames.map(c => ({ v: c, s: stHead })));
@@ -5225,8 +5227,9 @@
       const nf = novedadesFiltradas(r, st);
       const filas = [];
       nf.dias.forEach(d => {
-        const detalle = d.licencia ? ("Licencia: " + (d.licenciaTipo || "Vacaciones"))
-          : d.noTrabajado ? "No trabajó"
+        const detalle = d.trabajado ? "Trabajó el feriado"
+          : d.licencia ? ("Licencia: " + (d.licenciaTipo || "Vacaciones"))
+          : d.noTrabajado ? "No trabajó el feriado"
           : d.falta === "salida" ? "Sin salida"
           : d.falta === "entrada" ? "Sin entrada"
           : fmtMinutos(d.minutos);
@@ -5237,7 +5240,7 @@
       });
       nf.tiempoExtra.forEach(t => filas.push({ mes: mesLabel(mesKey(t.fecha)), fecha: t.fecha, dia: diaSemanaNombre(t.fecha),
         tipo: "Tiempo extra", servicio: t.servicio, desde: "", hasta: "", detalle: fmtMinutos(t.minutos), horas: dec(t.minutos), sortk: fechaKey(t.fecha) }));
-      nf.excedente.forEach(e => filas.push({ mes: mesLabel(e.mes), fecha: "", dia: "", tipo: "Excedente semanal",
+      nf.excedente.forEach(e => filas.push({ mes: mesLabel(e.mes), fecha: "", dia: "", tipo: "Horas extra",
         servicio: "", desde: "", hasta: "", detalle: fmtMinutos(e.horas * 60), horas: e.horas, sortk: 9e15 }));
 
       rows.push([{ v: "👤 " + r.empleado, s: stBand }]);
