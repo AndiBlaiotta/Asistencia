@@ -1731,7 +1731,7 @@
     if (!data || !data.meses.length) { el.innerHTML = ""; return; }
     el.innerHTML = `
       <div class="section-title">Mis horas por mes</div>
-      <div style="font-size:12px;color:var(--gray);margin-bottom:6px;">Contrato: ${data.contrato} hs/semana (${(data.contrato/6).toFixed(1)} hs/día). Las horas extra son los trabajos fuera de tu agenda (final de obra, etc.) que superan tu cuota diaria.</div>
+      <div style="font-size:12px;color:var(--gray);margin-bottom:6px;">Contrato: ${data.contrato} hs/semana (cuota diaria: ${data.contrato === 44 ? "8 hs L-V, 4 hs sábado" : "4 hs L-V y sábado"}). Las horas extra son los trabajos fuera de tu agenda (final de obra, etc.) que superan esa cuota diaria.</div>
       ${data.meses.map(m => {
         const notas = [];
         if (m.feriadoDias) notas.push(`🎌 ${m.feriadoDias} feriado${m.feriadoDias > 1 ? "s" : ""} trabajado${m.feriadoDias > 1 ? "s" : ""}`);
@@ -5043,7 +5043,7 @@
         <div class="hist-row">
           <div>
             <div class="hr-serv">Horas extra · ${mesLabel(e.mes)}</div>
-            <div class="hr-hora">trabajos fuera de agenda por encima de la cuota diaria (${r.contrato}/6 ≈ ${(r.contrato/6).toFixed(1)} hs/día)</div>
+            <div class="hr-hora">trabajos fuera de agenda por encima de la cuota diaria (${r.contrato === 44 ? "8 hs L-V, 4 hs sáb" : "4 hs L-V y sáb"})</div>
           </div>
           <span class="badge badge-entrada">${e.horas} hs</span>
         </div>`).join("");

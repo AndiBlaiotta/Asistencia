@@ -826,6 +826,15 @@ async function detectarAusencias(empleado: string) {
 // ---- Horas / novedades ----
 const horasContratoSemanal = (empleado: string) =>
   (empleado === "Milagros Acuña" || empleado === "Milagros Jelvez") ? 24 : 44;
+// Cuota de horas CONTRATADAS por día (en minutos), según el día de la semana
+// (0=Dom … 6=Sáb). Jornada completa (44): 8 hs L-V + 4 hs sábado. Reducida (24):
+// 4 hs L-V + 4 hs sábado. Domingo: 0 (no contratado → lo trabajado cuenta extra).
+// Es el umbral contra el que se mide el extra diario (los trabajos fuera de agenda).
+function cuotaDiariaMin(empleado: string, dow: number): number {
+  if (dow === 0) return 0;
+  if (dow === 6) return 4 * 60;
+  return (horasContratoSemanal(empleado) === 44 ? 8 : 4) * 60;
+}
 function horasAsignadasDe(empleado: string) {
   const servHor = HORARIOS[empleado] || {};
   const servicios: any[] = [];
@@ -860,8 +869,6 @@ async function horasExtraDe(empleado: string) {
   // son extra aparte: sus horas entran al total del día como cualquier otro; solo
   // se cuentan (horas y cantidad de días) para destacarlos.
   const servHor = HORARIOS[empleado] || {};
-  const contrato = horasContratoSemanal(empleado);
-  const quotaMin = contrato / 6 * 60;
   const data = await fichasVals_(empleado);
   if (!data.length) return [];
   const hoy = fechaADate(fechaHoy())!; hoy.setHours(0, 0, 0, 0);
@@ -870,6 +877,7 @@ async function horasExtraDe(empleado: string) {
   const dayReg: Record<number, number> = {};        // fi -> min de agenda regular (programada, con Entrada)
   const dayLibrePares: Record<string, { ent: number[]; sal: number[] }> = {}; // "serv|fi" -> libres reales
   const dayMes: Record<number, string> = {};        // fi -> "yyyy-MM"
+  const dayDow: Record<number, number> = {};        // fi -> día de semana (para la cuota diaria)
   const tardMes: Record<string, number> = {};
   const marca: Record<string, { ent: number[]; sal: number[]; mes: string; tipo: string }> = {};
   data.forEach((row) => {
@@ -884,6 +892,7 @@ async function horasExtraDe(empleado: string) {
     const dow = dObj.getDay();
     const mesF = mesDeFechaStr(fechaStr);
     dayMes[fi] = mesF;
+    dayDow[fi] = dow;
     if (tipo === "Entrada" && estado.indexOf("Tarde") === 0) tardMes[mesF] = (tardMes[mesF] || 0) + 1;
     const hm = horaAMin(fmtCell(row[4]));
     if (servHor[servicio]) {
@@ -929,6 +938,7 @@ async function horasExtraDe(empleado: string) {
   Object.keys(dayMes).forEach((fiStr) => {
     const fi = Number(fiStr);
     const reg = dayReg[fi] || 0, lib = dayLibre[fi] || 0;
+    const quotaMin = cuotaDiariaMin(empleado, dayDow[fi] ?? 0);
     const extra = lib <= 0 ? 0 : Math.max(0, Math.min(lib, reg + lib - quotaMin));
     const o = bucket(dayMes[fi]);
     o.overtime += extra / 60;
@@ -971,13 +981,12 @@ function emparejarFichadas(ent: number[], sal: number[]) {
 }
 async function novedadesDe(empleado: string) {
   const servHor = HORARIOS[empleado] || {};
-  const contrato = horasContratoSemanal(empleado);
-  const quotaMin = contrato / 6 * 60;
   const data = await fichasVals_(empleado);
   if (!data.length) return { dias: [], excedente: [] };
   const dayReg: Record<number, number> = {};          // fi -> min de agenda regular (programada)
   const dayLibrePares: Record<string, { ent: number[]; sal: number[] }> = {}; // "serv|fi" -> libres reales
   const dayMes: Record<number, string> = {};          // fi -> "yyyy-MM"
+  const dayDow: Record<number, number> = {};          // fi -> día de semana (para la cuota diaria)
   const eventos: Record<string, any> = {};            // filas informativas (domingo / libre, por servicio)
   const entradaSet: Record<string, boolean> = {};     // "serv|fi" con Entrada fichada
   data.forEach((row) => {
@@ -991,6 +1000,7 @@ async function novedadesDe(empleado: string) {
     const dow = dObj.getDay();
     const mesF = mesDeFechaStr(fechaStr);
     dayMes[fi] = mesF;
+    dayDow[fi] = dow;
     const hm = horaAMin(fmtCell(row[4]));
     const esLibre = SERVICIOS_LIBRES.indexOf(servicio) !== -1;
     const esDepto = esFichadaDepto(servicio);
@@ -1059,6 +1069,7 @@ async function novedadesDe(empleado: string) {
   Object.keys(dayMes).forEach((fiStr) => {
     const fi = Number(fiStr);
     const reg = dayReg[fi] || 0, lib = dayLibre[fi] || 0;
+    const quotaMin = cuotaDiariaMin(empleado, dayDow[fi] ?? 0);
     const extra = lib <= 0 ? 0 : Math.max(0, Math.min(lib, reg + lib - quotaMin));
     if (extra > 0) exMes[dayMes[fi]] = (exMes[dayMes[fi]] || 0) + extra / 60;
   });
