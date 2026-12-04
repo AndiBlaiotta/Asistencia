@@ -489,18 +489,327 @@ function leerAuth() {
 // abrir el Google Sheet en CADA request autenticado (el login y todo checkAuth lo
 // llaman) — eso era el cuello de botella bajo contención de la planilla. TTL corto;
 // se invalida al cambiar una contraseña (ver guardarCredencial). 2026-12-03.
-const AUTH_CACHE_KEY = "authmap_v1";
+const AUTH_CACHE_KEY = "authmap_v2"; // v2 = leído de Supabase (v1 era del Sheet)
 const AUTH_CACHE_TTL = 60; // segundos
 function leerAuthMapCached() {
   const cache = CacheService.getScriptCache();
   const hit = cache.get(AUTH_CACHE_KEY);
   if (hit) { try { return JSON.parse(hit); } catch (e) { /* cae a releer */ } }
-  const { map } = leerAuth();
+  const map = {};
+  supaSelect_("usuarios", "select=usuario,credencial,fecha_cambio,cambio_obligatorio").forEach(function (r) {
+    const u = (r.usuario || "").toString();
+    if (!u) return;
+    map[u] = {
+      cred:        (r.credencial || "").toString(),
+      fecha:       (r.fecha_cambio || "").toString(),
+      obligatorio: r.cambio_obligatorio === true || (r.cambio_obligatorio || "").toString().toLowerCase() === "true"
+    };
+  });
   try { cache.put(AUTH_CACHE_KEY, JSON.stringify(map), AUTH_CACHE_TTL); } catch (e) { /* noop */ }
   return map;
 }
 function invalidarAuthCache() {
   try { CacheService.getScriptCache().remove(AUTH_CACHE_KEY); } catch (e) { /* noop */ }
+}
+
+// ============================================================================
+// CONEXIÓN A LA BASE NUEVA (Supabase)  ·  Migración B1 (en construcción)
+// La URL del proyecto y la CLAVE SECRETA viven en Script Properties
+// (SUPABASE_URL / SUPABASE_KEY), NUNCA en el repo. Todavía NO se usa en el flujo
+// real: por ahora solo sirve para probar que la app puede hablar con la base.
+// ============================================================================
+function supaConfig_() {
+  const p = PropertiesService.getScriptProperties();
+  return {
+    url: (p.getProperty("SUPABASE_URL") || "").replace(/\/+$/, ""),
+    key: p.getProperty("SUPABASE_KEY") || ""
+  };
+}
+function supaFetch_(pathAndQuery, options) {
+  const cfg = supaConfig_();
+  if (!cfg.url || !cfg.key) throw new Error("Faltan SUPABASE_URL / SUPABASE_KEY en Script Properties");
+  const opt = options || {};
+  const resp = UrlFetchApp.fetch(cfg.url + "/rest/v1/" + pathAndQuery, {
+    method: opt.method || "get",
+    contentType: "application/json",
+    headers: Object.assign({ "apikey": cfg.key, "Authorization": "Bearer " + cfg.key }, opt.headers || {}),
+    payload: opt.payload != null ? JSON.stringify(opt.payload) : null,
+    muteHttpExceptions: true
+  });
+  return { code: resp.getResponseCode(), body: resp.getContentText() };
+}
+// SELECT -> array de objetos. query ej: "usuario=eq.Juan&limit=1".
+function supaSelect_(table, query) {
+  const r = supaFetch_(table + (query ? "?" + query : ""), {});
+  if (r.code < 200 || r.code >= 300) throw new Error("select " + table + " HTTP " + r.code + ": " + r.body);
+  try { return JSON.parse(r.body || "[]"); } catch (e) { return []; }
+}
+// INSERT (uno o varios). Devuelve lo insertado si returning=true.
+function supaInsertRet_(table, rowOrRows, returning) {
+  const r = supaFetch_(table, {
+    method: "post", payload: Array.isArray(rowOrRows) ? rowOrRows : [rowOrRows],
+    headers: { "Prefer": returning ? "return=representation" : "return=minimal" }
+  });
+  if (r.code < 200 || r.code >= 300) throw new Error("insert " + table + " HTTP " + r.code + ": " + r.body);
+  if (!returning) return null;
+  try { return JSON.parse(r.body || "[]"); } catch (e) { return []; }
+}
+// UPSERT (inserta o actualiza si choca la clave on_conflict).
+function supaUpsert_(table, row, onConflict) {
+  const r = supaFetch_(table + (onConflict ? "?on_conflict=" + onConflict : ""), {
+    method: "post", payload: [row],
+    headers: { "Prefer": "resolution=merge-duplicates,return=minimal" }
+  });
+  if (r.code < 200 || r.code >= 300) throw new Error("upsert " + table + " HTTP " + r.code + ": " + r.body);
+}
+// UPDATE con filtro. patch = objeto de columnas a cambiar.
+function supaUpdate_(table, query, patch) {
+  const r = supaFetch_(table + "?" + query, {
+    method: "patch", payload: patch, headers: { "Prefer": "return=minimal" }
+  });
+  if (r.code < 200 || r.code >= 300) throw new Error("update " + table + " HTTP " + r.code + ": " + r.body);
+}
+// DELETE con filtro.
+function supaDelete_(table, query) {
+  const r = supaFetch_(table + "?" + query, { method: "delete", headers: { "Prefer": "return=minimal" } });
+  if (r.code < 200 || r.code >= 300) throw new Error("delete " + table + " HTTP " + r.code + ": " + r.body);
+}
+// Escapa un valor para un filtro eq. de PostgREST (encode de URL).
+function supaEq_(v) { return encodeURIComponent((v == null ? "" : v).toString()); }
+
+// Lectores centrales de otras tablas, como array-de-arrays en el ORDEN de las
+// columnas de la hoja vieja (reemplazan a getXSheet().getRange(...).getValues()
+// sin cambiar la lógica posicional que los consume). La "ID" vieja = app_id.
+function vacacionesVals_() {
+  return supaSelect_("vacaciones",
+    "order=id&select=app_id,empleado,desde,hasta,dias,estado,solicitado,resuelto,tipo")
+    .map(function (r) {
+      return [r.app_id, r.empleado, r.desde, r.hasta, r.dias, r.estado, r.solicitado, r.resuelto, r.tipo]
+        .map(function (v) { return v == null ? "" : v; });
+    });
+}
+function coberturasVals_() {
+  return supaSelect_("coberturas",
+    "order=id&select=app_id,vacacion_id,servicio,titular,suplente,desde,hasta,asignado")
+    .map(function (r) {
+      return [r.app_id, r.vacacion_id, r.servicio, r.titular, r.suplente, r.desde, r.hasta, r.asignado]
+        .map(function (v) { return v == null ? "" : v; });
+    });
+}
+function solicitudesVals_() {
+  return supaSelect_("solicitudes_deptos",
+    "order=id&select=app_id,edificio,depto,estado,fecha,desde,hasta,tareas,nota,creado,hecho_por,fecha_hecho,supervisado_por,fecha_supervisado")
+    .map(function (r) {
+      return [r.app_id, r.edificio, r.depto, r.estado, r.fecha, r.desde, r.hasta, r.tareas,
+              r.nota, r.creado, r.hecho_por, r.fecha_hecho, r.supervisado_por, r.fecha_supervisado]
+        .map(function (v) { return v == null ? "" : v; });
+    });
+}
+// Prueba de conexión: lee (vacío) de la tabla fichadas. HTTP 200 = conectó bien.
+// Se puede correr a mano desde el editor (autoriza el permiso de salida a internet)
+// o por la web (?action=supaPing).
+function supaPing() {
+  try {
+    const r = supaFetch_("fichadas?select=id&limit=1");
+    Logger.log("Supabase HTTP " + r.code + " · body: " + r.body);
+    return { ok: r.code === 200, http: r.code, body: r.body };
+  } catch (e) {
+    Logger.log("Error de conexión: " + e);
+    return { ok: false, error: e.toString() };
+  }
+}
+
+// ============================================================================
+// MIGRACIÓN Sheet -> Supabase (one-time, correr A MANO desde el editor)
+// Copia cada hoja a su tabla. Re-ejecutable: borra la tabla y recarga, nunca
+// duplica. NO toca el Sheet ni la app viva. Correr: migrarTodo() y mirar el log.
+// Falta: la grilla "Materiales y productos" (estado actual) — se hace aparte.
+// ============================================================================
+function _c_(v) {                      // celda -> texto o null
+  const x = fmtCell(v);
+  return (x === "" || x == null) ? null : x.toString();
+}
+function _sheetRows_(nombre, ncols) {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(nombre);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, ncols).getValues();
+}
+function supaInsert_(table, rows) {
+  if (!rows || !rows.length) return 0;
+  let total = 0;
+  for (let i = 0; i < rows.length; i += 500) {
+    const chunk = rows.slice(i, i + 500);
+    const r = supaFetch_(table, { method: "post", payload: chunk, headers: { "Prefer": "return=minimal" } });
+    if (r.code < 200 || r.code >= 300) throw new Error("insert " + table + " HTTP " + r.code + ": " + r.body);
+    total += chunk.length;
+  }
+  return total;
+}
+function supaDeleteAll_(table) {
+  const q = (table === "usuarios") ? "usuario=not.is.null" : "id=gt.0";
+  const r = supaFetch_(table + "?" + q, { method: "delete", headers: { "Prefer": "return=minimal" } });
+  if (r.code < 200 || r.code >= 300) throw new Error("delete " + table + " HTTP " + r.code + ": " + r.body);
+}
+
+function migrarUsuarios() {
+  supaDeleteAll_("usuarios");
+  const rows = _sheetRows_(AUTH_SHEET, AUTH_HEADERS.length).map(r => ({
+    usuario: _c_(r[0]), credencial: _c_(r[1]), fecha_cambio: _c_(r[2]), cambio_obligatorio: _c_(r[3])
+  })).filter(x => x.usuario);
+  return supaInsert_("usuarios", rows);
+}
+function migrarFichadas() {
+  supaDeleteAll_("fichadas");
+  let total = 0;
+  EMPLEADOS.forEach(emp => {
+    const rows = _sheetRows_(emp, HEADERS.length).map(r => ({
+      empleado: emp, fecha: _c_(r[0]), servicio: _c_(r[1]), direccion: _c_(r[2]), tipo: _c_(r[3]),
+      hora: _c_(r[4]), latitud: _c_(r[5]), longitud: _c_(r[6]), link_gps: _c_(r[7]),
+      precision_m: _c_(r[8]), estado: _c_(r[9]), motivo_tardanza: _c_(r[10])
+    })).filter(x => x.fecha || x.servicio);
+    total += supaInsert_("fichadas", rows);
+  });
+  return total;
+}
+function migrarHistorialPedidos() {
+  supaDeleteAll_("historial_pedidos");
+  const rows = _sheetRows_("Historial Pedidos", HIST_PEDIDOS_HEADERS.length).map(r => ({
+    fecha: _c_(r[0]), hora: _c_(r[1]), empleado: _c_(r[2]), servicio: _c_(r[3]),
+    producto: _c_(r[4]), accion: _c_(r[5]), cantidad: _c_(r[6])
+  }));
+  return supaInsert_("historial_pedidos", rows);
+}
+// Grilla "Materiales y productos" (servicio col × producto fila) -> tabla materiales
+// (una fila por celda NO disponible).
+function migrarMateriales() {
+  supaDeleteAll_("materiales");
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Materiales y productos");
+  if (!sh || sh.getLastRow() < 2 || sh.getLastColumn() < 3) return 0;
+  const grid = sh.getRange(1, 1, sh.getLastRow(), sh.getLastColumn()).getValues();
+  const header = grid[0];
+  const rows = [];
+  for (let c = 1; c < header.length; c++) {
+    const servicio = (header[c] || "").toString();
+    if (servicio === "" || servicio === "Total" || servicio === "Producto") continue;
+    for (let r = 1; r < grid.length; r++) {
+      const producto = (grid[r][0] || "").toString();
+      if (!producto) continue;
+      const est = parseEstadoCelda(grid[r][c]);
+      if (est.estado === "disponible") continue;
+      rows.push({ servicio: servicio, producto: producto, estado: est.estado,
+                  cantidad: String(est.cantidad || ""), fecha: est.fecha || "" });
+    }
+  }
+  return supaInsert_("materiales", rows);
+}
+function migrarVacaciones() {
+  supaDeleteAll_("vacaciones");
+  const rows = _sheetRows_(VACAS_SHEET, VACAS_HEADERS.length).map(r => ({
+    app_id: _c_(r[0]), empleado: _c_(r[1]), desde: _c_(r[2]), hasta: _c_(r[3]), dias: _c_(r[4]),
+    estado: _c_(r[5]), solicitado: _c_(r[6]), resuelto: _c_(r[7]), tipo: _c_(r[8])
+  })).filter(x => x.app_id || x.empleado);
+  return supaInsert_("vacaciones", rows);
+}
+function migrarCoberturas() {
+  supaDeleteAll_("coberturas");
+  const rows = _sheetRows_(COBERTURAS_SHEET, COBERTURAS_HEADERS.length).map(r => ({
+    app_id: _c_(r[0]), vacacion_id: _c_(r[1]), servicio: _c_(r[2]), titular: _c_(r[3]),
+    suplente: _c_(r[4]), desde: _c_(r[5]), hasta: _c_(r[6]), asignado: _c_(r[7])
+  })).filter(x => x.app_id || x.servicio);
+  return supaInsert_("coberturas", rows);
+}
+function migrarFinales() {
+  supaDeleteAll_("finales_obra");
+  const rows = _sheetRows_(FINALES_SHEET, FINALES_HEADERS.length).map(r => ({
+    app_id: _c_(r[0]), fecha: _c_(r[1]), inicio: _c_(r[2]), fin: _c_(r[3]), direccion: _c_(r[4]),
+    empleados: _c_(r[5]), nota: _c_(r[6]), creado: _c_(r[7]), tipo: _c_(r[8]), serie_id: _c_(r[9])
+  })).filter(x => x.app_id || x.fecha);
+  return supaInsert_("finales_obra", rows);
+}
+function migrarAusencias() {
+  supaDeleteAll_("ausencias");
+  const rows = _sheetRows_(AUSENCIAS_SHEET, AUSENCIAS_HEADERS.length).map(r => ({
+    app_id: _c_(r[0]), empleado: _c_(r[1]), fecha: _c_(r[2]), servicio: _c_(r[3]),
+    motivo: _c_(r[4]), clasificacion: _c_(r[5]), detectada: _c_(r[6]), clasificada: _c_(r[7])
+  })).filter(x => x.app_id || x.empleado);
+  return supaInsert_("ausencias", rows);
+}
+function migrarTiempoExtra() {
+  supaDeleteAll_("tiempo_extra");
+  const rows = _sheetRows_(TIEMPO_EXTRA_SHEET, TIEMPO_EXTRA_HEADERS.length).map(r => ({
+    app_id: _c_(r[0]), empleado: _c_(r[1]), fecha: _c_(r[2]), servicio: _c_(r[3]), entrada: _c_(r[4]),
+    salida: _c_(r[5]), minutos: _c_(r[6]), estado: _c_(r[7]), detectada: _c_(r[8]), resuelto: _c_(r[9])
+  })).filter(x => x.app_id || x.empleado);
+  return supaInsert_("tiempo_extra", rows);
+}
+function migrarPermisos() {
+  supaDeleteAll_("permisos");
+  const rows = _sheetRows_(PERMISOS_SHEET, PERMISOS_HEADERS.length).map(r => ({
+    app_id: _c_(r[0]), empleado: _c_(r[1]), fecha: _c_(r[2]), servicio: _c_(r[3]), tipo: _c_(r[4]),
+    hora: _c_(r[5]), estado: _c_(r[6]), solicitado: _c_(r[7]), motivo: _c_(r[8])
+  })).filter(x => x.app_id || x.empleado);
+  return supaInsert_("permisos", rows);
+}
+function migrarSolicitudesDeptos() {
+  supaDeleteAll_("solicitudes_deptos");
+  const rows = _sheetRows_(SOLICITUDES_SHEET, SOLICITUDES_HEADERS.length).map(r => ({
+    app_id: _c_(r[0]), edificio: _c_(r[1]), depto: _c_(r[2]), estado: _c_(r[3]), fecha: _c_(r[4]),
+    desde: _c_(r[5]), hasta: _c_(r[6]), tareas: _c_(r[7]), nota: _c_(r[8]), creado: _c_(r[9]),
+    hecho_por: _c_(r[10]), fecha_hecho: _c_(r[11]), supervisado_por: _c_(r[12]), fecha_supervisado: _c_(r[13])
+  })).filter(x => x.app_id || x.edificio);
+  return supaInsert_("solicitudes_deptos", rows);
+}
+function migrarInventarioDeptos() {
+  supaDeleteAll_("inventario_deptos");
+  const rows = _sheetRows_(INVENTARIO_SHEET, INVENTARIO_HEADERS.length).map(r => ({
+    edificio: _c_(r[0]), depto: _c_(r[1]), item: _c_(r[2]), cantidad: _c_(r[3]), sin_stock: _c_(r[4])
+  })).filter(x => x.edificio && x.item);
+  return supaInsert_("inventario_deptos", rows);
+}
+function migrarControlInventario() {
+  supaDeleteAll_("control_inventario");
+  const rows = _sheetRows_(CONTROL_INV_SHEET, CONTROL_INV_HEADERS.length).map(r => ({
+    app_id: _c_(r[0]), edificio: _c_(r[1]), depto: _c_(r[2]), fecha: _c_(r[3]), hora: _c_(r[4]),
+    quien: _c_(r[5]), detalle: _c_(r[6]), faltantes: _c_(r[7])
+  })).filter(x => x.app_id || x.edificio);
+  return supaInsert_("control_inventario", rows);
+}
+function migrarSupervisiones() {
+  supaDeleteAll_("supervisiones");
+  const nItems = SUPERVISION_ITEMS.length;
+  const rows = _sheetRows_("Supervisiones", SUPERVISION_HEADERS.length).map(r => {
+    const items = {};
+    SUPERVISION_ITEMS.forEach((it, i) => { items[it] = _c_(r[4 + i]); });
+    const base = 4 + nItems; // Observaciones, Latitud, Longitud, Link GPS, Precisión
+    return {
+      fecha: _c_(r[0]), hora: _c_(r[1]), supervisor: _c_(r[2]), servicio: _c_(r[3]),
+      items: items, observaciones: _c_(r[base]), latitud: _c_(r[base + 1]),
+      longitud: _c_(r[base + 2]), link_gps: _c_(r[base + 3]), precision_m: _c_(r[base + 4])
+    };
+  }).filter(x => x.fecha || x.servicio);
+  return supaInsert_("supervisiones", rows);
+}
+
+// Orquestador: corré ESTA y mirá el Registro de ejecución.
+function migrarTodo() {
+  const pasos = [
+    ["usuarios", migrarUsuarios], ["fichadas", migrarFichadas],
+    ["historial_pedidos", migrarHistorialPedidos], ["materiales", migrarMateriales],
+    ["vacaciones", migrarVacaciones],
+    ["coberturas", migrarCoberturas], ["finales_obra", migrarFinales],
+    ["ausencias", migrarAusencias], ["tiempo_extra", migrarTiempoExtra],
+    ["permisos", migrarPermisos], ["solicitudes_deptos", migrarSolicitudesDeptos],
+    ["inventario_deptos", migrarInventarioDeptos], ["control_inventario", migrarControlInventario],
+    ["supervisiones", migrarSupervisiones]
+  ];
+  const out = [];
+  pasos.forEach(p => {
+    try { out.push("OK  " + p[0] + ": " + p[1]() + " filas"); }
+    catch (e) { out.push("ERR " + p[0] + ": " + e); }
+  });
+  const msg = out.join("\n");
+  Logger.log(msg);
+  return msg;
 }
 
 function passwordVencida(fechaStr) {
@@ -579,15 +888,12 @@ function checkSupervisor(usuario, hash) {
 }
 
 // Guarda/actualiza la credencial de un usuario y resetea la fecha de cambio.
+// Escribe en la base nueva (tabla usuarios). Clave: usuario.
 function guardarCredencial(usuario, cred) {
-  const { sheet, map } = leerAuth();
-  const hoy   = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd");
-  const entry = map[usuario];
-  const row   = entry ? entry.row : sheet.getLastRow() + 1;
-  sheet.getRange(row, 1).setValue(usuario);
-  sheet.getRange(row, 2).setNumberFormat("@").setValue(cred);
-  sheet.getRange(row, 3).setNumberFormat("@").setValue(hoy);
-  sheet.getRange(row, 4).setValue(false);
+  const hoy = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd");
+  supaUpsert_("usuarios", {
+    usuario: usuario, credencial: cred, fecha_cambio: hoy, cambio_obligatorio: "false"
+  }, "usuario");
   invalidarAuthCache(); // el cambio de contraseña debe valer ya, no en 60s
 }
 
@@ -815,17 +1121,34 @@ function getHistorialPedidosSheet() {
 }
 
 function logPedido(empleado, servicio, producto, accion, cantidad) {
-  const sheet = getHistorialPedidosSheet();
-  const tz    = Session.getScriptTimeZone();
-  const now   = new Date();
-  const lastRow = sheet.getLastRow() + 1;
-  sheet.getRange(lastRow, 1).setNumberFormat("@").setValue(Utilities.formatDate(now, tz, "dd/MM/yyyy"));
-  sheet.getRange(lastRow, 2).setNumberFormat("@").setValue(Utilities.formatDate(now, tz, "HH:mm:ss"));
-  sheet.getRange(lastRow, 3).setValue(empleado);
-  sheet.getRange(lastRow, 4).setValue(servicio);
-  sheet.getRange(lastRow, 5).setValue(producto);
-  sheet.getRange(lastRow, 6).setValue(accion);
-  sheet.getRange(lastRow, 7).setNumberFormat("@").setValue(cantidad != null ? String(cantidad) : "");
+  const tz = Session.getScriptTimeZone();
+  const now = new Date();
+  supaInsertRet_("historial_pedidos", {
+    fecha: Utilities.formatDate(now, tz, "dd/MM/yyyy"),
+    hora: Utilities.formatDate(now, tz, "HH:mm:ss"),
+    empleado: empleado, servicio: servicio, producto: producto,
+    accion: accion, cantidad: (cantidad != null ? String(cantidad) : "")
+  }, false);
+}
+
+// ---- Materiales en la base NUEVA (tabla `materiales`): una fila por celda NO
+// disponible (servicio, producto, estado, cantidad, fecha). "disponible" = sin fila.
+function materialDe_(servicio, producto) {
+  const rows = supaSelect_("materiales",
+    "servicio=eq." + supaEq_(servicio) + "&producto=eq." + supaEq_(producto) +
+    "&select=estado,cantidad,fecha&limit=1");
+  if (!rows.length) return { estado: "disponible", cantidad: "", fecha: "" };
+  const r = rows[0];
+  return { estado: (r.estado || "disponible").toString(), cantidad: (r.cantidad || "").toString(), fecha: (r.fecha || "").toString() };
+}
+function setMaterial_(servicio, producto, estado, cantidad, fecha) {
+  if (estado === "disponible") {
+    supaDelete_("materiales", "servicio=eq." + supaEq_(servicio) + "&producto=eq." + supaEq_(producto));
+  } else {
+    supaUpsert_("materiales",
+      { servicio: servicio, producto: producto, estado: estado, cantidad: String(cantidad), fecha: fecha },
+      "servicio,producto");
+  }
 }
 
 // ---- Supervisiones (visitas semanales del supervisor + checklist) ----
@@ -846,29 +1169,28 @@ function getSupervisionesSheet() {
 // (0 = todas). Devuelve fecha, hora, supervisor, servicio, items{}, observaciones,
 // GPS. Un item vacío queda fuera del objeto.
 function leerSupervisiones(desdeInt) {
-  const sheet = getSupervisionesSheet();
-  if (sheet.getLastRow() <= 1) return [];
-  const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, SUPERVISION_HEADERS.length).getValues();
-  const nItems = SUPERVISION_ITEMS.length;
   const recs = [];
-  data.forEach(row => {
-    const fecha = fmtCell(row[0]);
+  supaSelect_("supervisiones",
+    "select=fecha,hora,supervisor,servicio,items,observaciones,latitud,longitud").forEach(function (row) {
+    const fecha = (row.fecha || "").toString();
     const fi = fechaAInt(fecha);
     if (desdeInt && (isNaN(fi) || fi < desdeInt)) return;
+    // items viene como JSON de la base; dejar solo los no vacíos.
     const items = {};
-    for (let i = 0; i < nItems; i++) {
-      const v = (row[4 + i] || "").toString().trim();
-      if (v) items[SUPERVISION_ITEMS[i]] = v;
-    }
-    const lat = row[4 + nItems + 1], lon = row[4 + nItems + 2];
+    const src = row.items || {};
+    SUPERVISION_ITEMS.forEach(function (it) {
+      const v = (src[it] == null ? "" : src[it]).toString().trim();
+      if (v) items[it] = v;
+    });
+    const lat = row.latitud, lon = row.longitud;
     const tieneGPS = lat && lon && lat !== "No disponible" && lon !== "No disponible";
     recs.push({
       fecha: fecha,
-      hora: fmtCell(row[1]),
-      supervisor: (row[2] || "").toString(),
-      servicio: (row[3] || "").toString(),
+      hora: (row.hora || "").toString(),
+      supervisor: (row.supervisor || "").toString(),
+      servicio: (row.servicio || "").toString(),
       items: items,
-      observaciones: (row[4 + nItems] || "").toString(),
+      observaciones: (row.observaciones || "").toString(),
       lat: lat, lon: lon,
       linkGPS: tieneGPS ? "https://www.google.com/maps?q=" + lat + "," + lon : "No disponible",
       fi: isNaN(fi) ? 0 : fi
@@ -881,27 +1203,26 @@ function leerSupervisiones(desdeInt) {
 // (adminHistorial) y el supervisor (supHistorial). `fila` = nº de fila real en la
 // hoja (para poder anular).
 function historialDeEmpleado(empleado) {
-  const ss    = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(empleado);
-  if (!sheet || sheet.getLastRow() <= 1) return [];
-  const data = sheet.getDataRange().getValues();
+  const rows = supaSelect_("fichadas",
+    "empleado=eq." + supaEq_(empleado) + "&order=id" +
+    "&select=id,fecha,servicio,direccion,tipo,hora,latitud,longitud,estado,motivo_tardanza");
   const extraMap = tiempoExtraMap(empleado);
-  return data.slice(1).map((row, i) => {
-    const lat = row[5], lon = row[6];
+  return rows.map(function (r) {
+    const lat = r.latitud, lon = r.longitud;
     const tieneGPS = lat && lon && lat !== "No disponible" && lon !== "No disponible";
-    const extra = (row[3] === "Salida") ? extraMap[fmtCell(row[0]) + "|" + row[1]] : null;
+    const extra = (r.tipo === "Salida") ? extraMap[(r.fecha || "") + "|" + r.servicio] : null;
     return {
-      fila:      i + 2,
-      fecha:     fmtCell(row[0]),
-      servicio:  row[1],
-      direccion: row[2],
-      tipo:      row[3],
-      hora:      fmtCell(row[4]),
+      fila:      r.id,   // ahora es el id de la fila en la base (lo usa anularFichada)
+      fecha:     r.fecha,
+      servicio:  r.servicio,
+      direccion: r.direccion,
+      tipo:      r.tipo,
+      hora:      r.hora,
       lat:       lat,
       lon:       lon,
       linkGPS:   tieneGPS ? "https://www.google.com/maps?q=" + lat + "," + lon : "No disponible",
-      estado:    row[9] || "",
-      motivo:    (row[10] || "").toString(),
+      estado:    r.estado || "",
+      motivo:    (r.motivo_tardanza || "").toString(),
       extra:     extra || null
     };
   }).reverse();
@@ -1050,13 +1371,25 @@ function validarHorarioFichada(empleado, servicio, fecha, hora, tipo) {
   return { ok: true };
 }
 
-// Última fichada de un servicio en la hoja del empleado: { fecha, tipo, hora }
-// o null. Sirve para la secuencia entrada/salida y para calcular la ventana de
-// salida en base a la hora de entrada real.
-function ultimaFichadaServicio(sheet, servicio) {
-  const last = sheet.getLastRow();
-  if (last <= 1) return null;
-  const vals = sheet.getRange(2, 1, last - 1, 5).getValues(); // Fecha,Servicio,Dir,Tipo,Hora
+// Fichadas de un empleado desde la base NUEVA, como array-de-arrays en el ORDEN
+// de las columnas de la hoja vieja (Fecha, Servicio, Dir, Tipo, Hora, Lat, Lon,
+// Link, Prec, Estado, Motivo). Reemplaza a
+// `sheet.getRange(2,1,n,HEADERS.length).getValues()` sin cambiar la lógica que
+// lo consume (sigue usando r[0]=fecha, r[1]=servicio, etc.). 2026-12-03 (B1).
+function fichasVals_(empleado) {
+  const rows = supaSelect_("fichadas",
+    "empleado=eq." + supaEq_(empleado) + "&order=id" +
+    "&select=fecha,servicio,direccion,tipo,hora,latitud,longitud,link_gps,precision_m,estado,motivo_tardanza");
+  return rows.map(function (r) {
+    return [r.fecha, r.servicio, r.direccion, r.tipo, r.hora, r.latitud, r.longitud,
+            r.link_gps, r.precision_m, r.estado, r.motivo_tardanza]
+      .map(function (v) { return v == null ? "" : v; });
+  });
+}
+
+// Última fichada de un servicio del empleado: { fecha, tipo, hora } o null.
+function ultimaFichadaServicio(empleado, servicio) {
+  const vals = fichasVals_(empleado);
   for (let i = vals.length - 1; i >= 0; i--) {
     if ((vals[i][1] || "").toString() === servicio) {
       return { fecha: vals[i][0], tipo: (vals[i][3] || "").toString(), hora: (vals[i][4] || "").toString() };
@@ -1065,13 +1398,9 @@ function ultimaFichadaServicio(sheet, servicio) {
   return null;
 }
 
-// ¿Ya hay una "Entrada" de ese servicio en esa fecha? Se usa para permitir una
-// sola fichada por servicio por día (si el admin anula la entrada, la fila
-// desaparece y se puede volver a fichar).
-function yaHayEntradaHoy(sheet, servicio, fecha) {
-  const last = sheet.getLastRow();
-  if (last <= 1) return false;
-  const vals = sheet.getRange(2, 1, last - 1, 4).getValues(); // Fecha,Servicio,Dir,Tipo
+// ¿Ya hay una "Entrada" de ese servicio en esa fecha? (una fichada por día).
+function yaHayEntradaHoy(empleado, servicio, fecha) {
+  const vals = fichasVals_(empleado);
   for (let i = 0; i < vals.length; i++) {
     if ((vals[i][1] || "").toString() === servicio &&
         (vals[i][3] || "").toString() === "Entrada" &&
@@ -1133,19 +1462,15 @@ function saldoVacaciones(empleado) {
   const cfg = VACAS_CONFIG[empleado] || {};
   const previas = cfg.tomadasPrevias || 0;
   let aprobadas = 0, reservados = 0;
-  const sheet = getVacacionesSheet();
-  if (sheet.getLastRow() > 1) {
-    const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, VACAS_HEADERS.length).getValues();
-    data.forEach(r => {
-      if ((r[1] || "").toString() !== empleado) return;
-      // Las licencias médicas NO consumen días de vacaciones (legacy sin tipo = Vacaciones).
-      if ((r[8] || "Vacaciones").toString() !== "Vacaciones") return;
-      const d = parseInt(r[4], 10) || 0;
-      const estado = (r[5] || "").toString();
-      if (estado === "Aceptada") aprobadas += d;
-      else if (estado === "Pendiente") reservados += d;
-    });
-  }
+  vacacionesVals_().forEach(function (r) {
+    if ((r[1] || "").toString() !== empleado) return;
+    // Las licencias médicas NO consumen días de vacaciones (legacy sin tipo = Vacaciones).
+    if ((r[8] || "Vacaciones").toString() !== "Vacaciones") return;
+    const d = parseInt(r[4], 10) || 0;
+    const estado = (r[5] || "").toString();
+    if (estado === "Aceptada") aprobadas += d;
+    else if (estado === "Pendiente") reservados += d;
+  });
   const tomados = previas + aprobadas;
   return {
     corresponden: corresponden,
@@ -1198,70 +1523,54 @@ function detectarAusencias(empleado) {
   const end   = new Date(hoy.getTime() - 86400000); // ayer (no cuenta hoy)
   if (start > end) return;
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-
-  // Entradas fichadas por el empleado: set "servicio|fechaInt".
-  const sheet = ss.getSheetByName(empleado);
+  // Entradas fichadas por el empleado (desde la base NUEVA): set "servicio|fechaInt".
   const entradaSet = {};
-  if (sheet && sheet.getLastRow() > 1) {
-    const vals = sheet.getRange(2, 1, sheet.getLastRow() - 1, 4).getValues(); // Fecha,Servicio,Dir,Tipo
-    vals.forEach(r => {
-      if ((r[3] || "").toString() === "Entrada") {
-        const fi = fechaAInt(fmtCell(r[0]));
-        if (!isNaN(fi)) entradaSet[(r[1] || "") + "|" + fi] = true;
-      }
-    });
-  }
+  fichasVals_(empleado).forEach(function (r) {
+    if ((r[3] || "").toString() === "Entrada") {
+      const fi = fechaAInt(r[0]);
+      if (!isNaN(fi)) entradaSet[(r[1] || "") + "|" + fi] = true;
+    }
+  });
 
   // Rangos de vacaciones (aceptadas o pendientes) del empleado.
   const vacs = [];
-  const vsheet = getVacacionesSheet();
-  if (vsheet.getLastRow() > 1) {
-    const vv = vsheet.getRange(2, 1, vsheet.getLastRow() - 1, VACAS_HEADERS.length).getValues();
-    vv.forEach(r => {
-      const est = (r[5] || "").toString();
-      if ((r[1] || "").toString() === empleado && (est === "Aceptada" || est === "Pendiente")) {
-        vacs.push([fechaAInt(r[2]), fechaAInt(r[3])]);
-      }
-    });
-  }
+  vacacionesVals_().forEach(function (r) {
+    const est = (r[5] || "").toString();
+    if ((r[1] || "").toString() === empleado && (est === "Aceptada" || est === "Pendiente")) {
+      vacs.push([fechaAInt(r[2]), fechaAInt(r[3])]);
+    }
+  });
 
   // Coberturas donde este empleado es TITULAR: ese servicio, en ese rango de
   // fechas, lo cubre un suplente (o se justificó sin cubrir, suplente vacío). En
   // cualquier caso el titular NO falta. Cubre tanto vacaciones como los Finales de
   // obra que reasignaron un servicio (coberturas fo:). Mapa servicio -> [[d,h]].
   const cubierto = {};
-  const csheet = getCoberturasSheet();
-  if (csheet.getLastRow() > 1) {
-    const cc = csheet.getRange(2, 1, csheet.getLastRow() - 1, COBERTURAS_HEADERS.length).getValues();
-    cc.forEach(r => {
-      if ((r[3] || "").toString() !== empleado) return; // col Titular
-      const serv = (r[2] || "").toString();
-      const d = fechaAInt(r[5]), h = fechaAInt(r[6]);
-      if (isNaN(d) || isNaN(h)) return;
-      (cubierto[serv] = cubierto[serv] || []).push([d, h]);
-    });
-  }
+  coberturasVals_().forEach(function (r) {
+    if ((r[3] || "").toString() !== empleado) return; // col Titular
+    const serv = (r[2] || "").toString();
+    const d = fechaAInt(r[5]), h = fechaAInt(r[6]);
+    if (isNaN(d) || isNaN(h)) return;
+    (cubierto[serv] = cubierto[serv] || []).push([d, h]);
+  });
 
   // Ausencias ya registradas del empleado: set "servicio|fechaInt".
   // De paso, limpiar las que quedaron mal cargadas ANTES del alta de un servicio
   // (ej. un servicio nuevo que retroactivamente marcó faltas viejas). Se borran
   // de abajo hacia arriba para no correr los índices.
-  const asheet = getAusenciasSheet();
   const existentes = {};
-  if (asheet.getLastRow() > 1) {
-    const aa = asheet.getRange(2, 1, asheet.getLastRow() - 1, AUSENCIAS_HEADERS.length).getValues();
-    const aBorrar = [];
-    aa.forEach((r, i) => {
-      if ((r[1] || "").toString() !== empleado) return;
-      const serv = (r[3] || "").toString();
-      const fiA  = fechaAInt(r[2]);
+  supaSelect_("ausencias", "empleado=eq." + supaEq_(empleado) + "&select=app_id,fecha,servicio")
+    .forEach(function (r) {
+      const serv = (r.servicio || "").toString();
+      const fiA  = fechaAInt(r.fecha);
       const desdeServ = servicioDesdeInt(empleado, serv);
-      if (!isNaN(desdeServ) && !isNaN(fiA) && fiA < desdeServ) { aBorrar.push(i + 2); return; }
+      // Falta mal cargada ANTES del alta de un servicio: se borra.
+      if (!isNaN(desdeServ) && !isNaN(fiA) && fiA < desdeServ) {
+        supaDelete_("ausencias", "app_id=eq." + supaEq_(r.app_id));
+        return;
+      }
       existentes[serv + "|" + fiA] = true;
     });
-    for (let k = aBorrar.length - 1; k >= 0; k--) asheet.deleteRow(aBorrar[k]);
-  }
 
   const nuevas = [];
   const now = Utilities.formatDate(new Date(), tz, "dd/MM/yyyy HH:mm");
@@ -1290,8 +1599,10 @@ function detectarAusencias(empleado) {
     });
   }
   if (nuevas.length) {
-    const startRow = asheet.getLastRow() + 1;
-    asheet.getRange(startRow, 1, nuevas.length, AUSENCIAS_HEADERS.length).setNumberFormat("@").setValues(nuevas);
+    supaInsertRet_("ausencias", nuevas.map(function (n) {
+      return { app_id: n[0], empleado: n[1], fecha: n[2], servicio: n[3],
+               motivo: n[4], clasificacion: n[5], detectada: n[6], clasificada: n[7] };
+    }), false);
   }
 }
 
@@ -1415,11 +1726,9 @@ function getPermisosSheet() {
 // Devuelve el registro de cobertura o null. Sirve para habilitar la fichada de
 // un suplente y para validar el horario contra el titular.
 function coberturaActiva(suplente, servicio, fecha) {
-  const sheet = getCoberturasSheet();
-  if (sheet.getLastRow() <= 1) return null;
   const hoy = fechaAInt(fecha);
   if (isNaN(hoy)) return null;
-  const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, COBERTURAS_HEADERS.length).getValues();
+  const data = coberturasVals_();   // coberturas desde la base NUEVA
   for (let i = 0; i < data.length; i++) {
     const r = data[i];
     if ((r[4] || "").toString() === suplente && (r[2] || "").toString() === servicio) {
@@ -1503,14 +1812,8 @@ const COBERTURA_FO_PREFIX = "fo:";
 // Borra todas las coberturas (filas de la hoja Coberturas) originadas por un
 // Final de obra dado. Se llama al editar (para recrearlas) y al eliminar.
 function borrarCoberturasDeFinal(finalId) {
-  const cs = getCoberturasSheet();
-  const last = cs.getLastRow();
-  if (last <= 1) return;
   const tag = COBERTURA_FO_PREFIX + finalId;
-  const vac = cs.getRange(2, 2, last - 1, 1).getValues().flat(); // col VacacionID
-  for (let i = vac.length - 1; i >= 0; i--) {
-    if ((vac[i] || "").toString() === tag) cs.deleteRow(i + 2);
-  }
+  supaDelete_("coberturas", "vacacion_id=eq." + supaEq_(tag));
 }
 
 // Aplica las resoluciones de conflictos de un Final de obra: por cada servicio
@@ -1560,12 +1863,13 @@ function validarResolucionesFinal(fechaDMY, empleados, resoluciones) {
 function escribirCoberturasFinal(finalId, fechaDMY, aCrear) {
   borrarCoberturasDeFinal(finalId);
   if (aCrear && aCrear.length) {
-    const cs  = getCoberturasSheet();
     const tag = COBERTURA_FO_PREFIX + finalId;
     const now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");
-    const filas = aCrear.map(c => [Utilities.getUuid().slice(0, 8), tag, c[1], c[0], c[2], fechaDMY, fechaDMY, now]);
-    const start = cs.getLastRow() + 1;
-    cs.getRange(start, 1, filas.length, COBERTURAS_HEADERS.length).setNumberFormat("@").setValues(filas);
+    const filas = aCrear.map(function (c) {
+      return { app_id: Utilities.getUuid().slice(0, 8), vacacion_id: tag, servicio: c[1],
+               titular: c[0], suplente: c[2], desde: fechaDMY, hasta: fechaDMY, asignado: now };
+    });
+    supaInsertRet_("coberturas", filas, false);
   }
 }
 
@@ -1667,15 +1971,13 @@ function lunesDeSemana(date) {
 function horasExtraDe(empleado) {
   const servHor = HORARIOS[empleado] || {};
   const contrato = horasContratoSemanal(empleado);
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(empleado);
-  if (!sheet || sheet.getLastRow() <= 1) return [];
+  const data = fichasVals_(empleado);   // fichadas desde la base NUEVA
+  if (!data.length) return [];
   const tz = Session.getScriptTimeZone();
   const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
   const desde = new Date(hoy.getTime() - 120 * 86400000);
   const minInt = desde.getFullYear() * 10000 + (desde.getMonth() + 1) * 100 + desde.getDate();
 
-  const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, HEADERS.length).getValues();
   const weekWorked = {};   // wkInt -> minutos trabajados (TODOS los días: regular programado + libre real)
   const weekMonth  = {};   // wkInt -> "yyyy-MM" (mes del lunes)
   const tardMes    = {};   // "yyyy-MM" -> cantidad de tardanzas
@@ -1847,12 +2149,10 @@ function emparejarFichadas(ent, sal) {
 function novedadesDe(empleado) {
   const servHor = HORARIOS[empleado] || {};
   const contrato = horasContratoSemanal(empleado);
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(empleado);
-  if (!sheet || sheet.getLastRow() <= 1) return { dias: [], excedente: [] };
+  const data = fichasVals_(empleado);   // fichadas desde la base NUEVA
+  if (!data.length) return { dias: [], excedente: [] };
   const tz = Session.getScriptTimeZone();
 
-  const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, HEADERS.length).getValues();
   const weekWorked = {};   // wkInt -> minutos (todos los días: regular programado + libre real)
   const weekMonth  = {};   // wkInt -> "yyyy-MM" (mes del lunes)
   const eventos    = {};   // "servicio|fi" -> { fecha, fi, servicio, tipo, mes, ent:[], sal:[] }
@@ -1938,27 +2238,21 @@ function novedadesDe(empleado) {
   if (!isNaN(altaIntN)) pisoN = Math.max(pisoN, altaIntN);
   // Licencias del empleado, separadas por estado.
   const vacsAcep = [], vacsPend = [];
-  const vsheetN = getVacacionesSheet();
-  if (vsheetN.getLastRow() > 1) {
-    vsheetN.getRange(2, 1, vsheetN.getLastRow() - 1, VACAS_HEADERS.length).getValues().forEach(r => {
-      if ((r[1] || "").toString() !== empleado) return;
-      const est = (r[5] || "").toString();
-      if (est === "Aceptada")       vacsAcep.push([fechaAInt(r[2]), fechaAInt(r[3]), (r[8] || "").toString()]);
-      else if (est === "Pendiente") vacsPend.push([fechaAInt(r[2]), fechaAInt(r[3])]);
-    });
-  }
+  vacacionesVals_().forEach(function (r) {
+    if ((r[1] || "").toString() !== empleado) return;
+    const est = (r[5] || "").toString();
+    if (est === "Aceptada")       vacsAcep.push([fechaAInt(r[2]), fechaAInt(r[3]), (r[8] || "").toString()]);
+    else if (est === "Pendiente") vacsPend.push([fechaAInt(r[2]), fechaAInt(r[3])]);
+  });
   const enRango = (arr, fi) => arr.some(v => !isNaN(v[0]) && !isNaN(v[1]) && fi >= v[0] && fi <= v[1]);
   // Coberturas donde este empleado es titular (servicio cubierto/justificado).
   const cubiertoN = {};
-  const csheetN = getCoberturasSheet();
-  if (csheetN.getLastRow() > 1) {
-    csheetN.getRange(2, 1, csheetN.getLastRow() - 1, COBERTURAS_HEADERS.length).getValues().forEach(r => {
-      if ((r[3] || "").toString() !== empleado) return;
-      const d = fechaAInt(r[5]), h = fechaAInt(r[6]);
-      if (isNaN(d) || isNaN(h)) return;
-      (cubiertoN[(r[2] || "").toString()] = cubiertoN[(r[2] || "").toString()] || []).push([d, h]);
-    });
-  }
+  coberturasVals_().forEach(function (r) {
+    if ((r[3] || "").toString() !== empleado) return;
+    const d = fechaAInt(r[5]), h = fechaAInt(r[6]);
+    if (isNaN(d) || isNaN(h)) return;
+    (cubiertoN[(r[2] || "").toString()] = cubiertoN[(r[2] || "").toString()] || []).push([d, h]);
+  });
   FERIADOS.forEach(fstr => {
     const fi = fechaAInt(fstr);
     if (isNaN(fi) || fi < pisoN || fi >= hoyIntN) return;          // fuera de rango / feriado de hoy o futuro
@@ -2027,26 +2321,17 @@ function registrarTiempoExtra(empleado, fecha, servicio, horaEntrada, horaSalida
   // (Domingo/Feriado en novedadesDe). Este tiempo extra es solo para días
   // normales que se estiraron más allá del turno asignado.
   if (diaDeSemana(fecha) === 0 || esFeriado(fi)) return 0;
-  const sheet = getTiempoExtraSheet();
-  const last = sheet.getLastRow();
-  if (last > 1) {
-    const rows = sheet.getRange(2, 1, last - 1, TIEMPO_EXTRA_HEADERS.length).getValues();
-    const dup = rows.some(r =>
-      (r[1] || "").toString() === empleado &&
-      (r[2] || "").toString() === fecha &&
-      (r[3] || "").toString() === servicio &&
-      (r[7] || "").toString() !== "Anulada");
-    if (dup) return 0;
-  }
-  const tz  = Session.getScriptTimeZone();
-  const now = Utilities.formatDate(new Date(), tz, "dd/MM/yyyy HH:mm");
-  // Formato de texto ANTES de escribir (como en Ausencias) para que Sheets no
-  // autoconvierta fecha/horas a su tipo Date interno (rompería el join y la vista).
-  const startRow = sheet.getLastRow() + 1;
-  sheet.getRange(startRow, 1, 1, TIEMPO_EXTRA_HEADERS.length).setNumberFormat("@").setValues([[
-    Utilities.getUuid().slice(0, 8), empleado, fecha, servicio,
-    horaEntrada, horaSalida, minutos, "Pendiente", now, ""
-  ]]);
+  // Dup: ya hay uno NO anulado de ese empleado+fecha+servicio.
+  const dup = supaSelect_("tiempo_extra",
+    "empleado=eq." + supaEq_(empleado) + "&fecha=eq." + supaEq_(fecha) +
+    "&servicio=eq." + supaEq_(servicio) + "&estado=neq.Anulada&select=id&limit=1");
+  if (dup.length) return 0;
+  const now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");
+  supaInsertRet_("tiempo_extra", {
+    app_id: Utilities.getUuid().slice(0, 8), empleado: empleado, fecha: fecha, servicio: servicio,
+    entrada: horaEntrada, salida: horaSalida, minutos: String(minutos),
+    estado: "Pendiente", detectada: now, resuelto: ""
+  }, false);
   return minutos;
 }
 
@@ -2059,11 +2344,9 @@ function registrarTiempoExtra(empleado, fecha, servicio, horaEntrada, horaSalida
 function detectarTiempoExtra(empleado) {
   const servHor = HORARIOS[empleado];
   if (!servHor) return;
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(empleado);
-  if (!sheet || sheet.getLastRow() <= 1) return;
+  const data = fichasVals_(empleado);   // fichadas desde la base NUEVA
+  if (!data.length) return;
   const desde = fechaAInt(TIEMPO_EXTRA_DESDE);
-  const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, HEADERS.length).getValues();
   const grp = {}; // "servicio|fi" -> { fecha, servicio, dow, ent:[], sal:[] }
   data.forEach(row => {
     const fechaStr = fmtCell(row[0]);
@@ -2095,40 +2378,31 @@ function detectarTiempoExtra(empleado) {
 // Mapa "fecha|servicio" -> { minutos, estado } del tiempo extra NO anulado de un
 // empleado. Sirve para pintar el badge amarillo en el historial de fichadas.
 function tiempoExtraMap(empleado) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(TIEMPO_EXTRA_SHEET);
   const map = {};
-  if (!sheet || sheet.getLastRow() <= 1) return map;
-  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, TIEMPO_EXTRA_HEADERS.length).getValues();
-  rows.forEach(r => {
-    if ((r[1] || "").toString() !== empleado) return;
-    const estado = (r[7] || "").toString();
-    if (estado === "Anulada") return;
-    map[fmtCell(r[2]) + "|" + (r[3] || "")] = { minutos: Number(r[6]) || 0, estado };
-  });
+  supaSelect_("tiempo_extra",
+    "empleado=eq." + supaEq_(empleado) + "&estado=neq.Anulada&select=fecha,servicio,minutos,estado")
+    .forEach(function (r) {
+      map[(r.fecha || "") + "|" + (r.servicio || "")] = { minutos: Number(r.minutos) || 0, estado: r.estado };
+    });
   return map;
 }
 
 // Tiempo extra APROBADO de un empleado, agrupado por mes, para las novedades.
 // Devuelve [{ mes, fecha, servicio, minutos }] ordenado por fecha.
 function tiempoExtraAprobadoDe(empleado) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(TIEMPO_EXTRA_SHEET);
-  if (!sheet || sheet.getLastRow() <= 1) return [];
-  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, TIEMPO_EXTRA_HEADERS.length).getValues();
   const out = [];
-  rows.forEach(r => {
-    if ((r[1] || "").toString() !== empleado) return;
-    if ((r[7] || "").toString() !== "Aprobada") return;
-    const fechaStr = fmtCell(r[2]).toString();
-    const dObj = fechaADate(fechaStr);
-    if (!dObj) return;
-    out.push({
-      mes: Utilities.formatDate(dObj, Session.getScriptTimeZone(), "yyyy-MM"),
-      fecha: fechaStr, fi: fechaAInt(fechaStr),
-      servicio: (r[3] || "").toString(), minutos: Number(r[6]) || 0
+  supaSelect_("tiempo_extra",
+    "empleado=eq." + supaEq_(empleado) + "&estado=eq.Aprobada&select=fecha,servicio,minutos")
+    .forEach(function (r) {
+      const fechaStr = (r.fecha || "").toString();
+      const dObj = fechaADate(fechaStr);
+      if (!dObj) return;
+      out.push({
+        mes: Utilities.formatDate(dObj, Session.getScriptTimeZone(), "yyyy-MM"),
+        fecha: fechaStr, fi: fechaAInt(fechaStr),
+        servicio: (r.servicio || "").toString(), minutos: Number(r.minutos) || 0
+      });
     });
-  });
   out.sort((a, b) => (a.fi || 0) - (b.fi || 0));
   return out;
 }
@@ -2203,6 +2477,11 @@ function doGet(e) {
       }
     }
     return jsonOut({ status: "error", message: "Usuario o contraseña incorrectos" });
+  }
+
+  // ---- TEMP (migración B1): prueba de conexión a la base nueva ----
+  if (p.action === "supaPing") {
+    return jsonOut(supaPing());
   }
 
   // ---- CAMBIAR CONTRASEÑA (self-service) ----
@@ -2429,22 +2708,22 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "Hoja inválida" });
     }
     try {
-      const ss    = SpreadsheetApp.getActiveSpreadsheet();
-      const sheet = ss.getSheetByName(p.empleado);
-      if (!sheet) {
-        return jsonOut({ status: "error", message: "El empleado no tiene registros" });
-      }
-      const fila = parseInt(p.fila, 10);
-      if (isNaN(fila) || fila < 2 || fila > sheet.getLastRow()) {
+      const id = parseInt(p.fila, 10); // `fila` ahora es el id de la fila en la base
+      if (isNaN(id)) {
         return jsonOut({ status: "error", message: "Fila inválida. Recargá y probá de nuevo." });
       }
-      const row = sheet.getRange(fila, 1, 1, HEADERS.length).getValues()[0];
-      if (fmtCell(row[0]) !== (p.fecha || "") ||
-          fmtCell(row[4]) !== (p.hora  || "") ||
-          (row[3] || "").toString() !== (p.tipo || "")) {
+      const rows = supaSelect_("fichadas",
+        "id=eq." + id + "&empleado=eq." + supaEq_(p.empleado) + "&select=id,fecha,hora,tipo&limit=1");
+      if (!rows.length) {
+        return jsonOut({ status: "error", message: "La fichada ya no existe. Recargá y probá de nuevo." });
+      }
+      const row = rows[0];
+      if ((row.fecha || "") !== (p.fecha || "") ||
+          (row.hora  || "") !== (p.hora  || "") ||
+          (row.tipo  || "") !== (p.tipo  || "")) {
         return jsonOut({ status: "error", message: "La fichada cambió. Recargá y probá de nuevo." });
       }
-      sheet.deleteRow(fila);
+      supaDelete_("fichadas", "id=eq." + id);
       invalidarReportes(); // anular una fichada cambia resumen/tardanzas/novedades
       return jsonOut({ status: "ok" });
     } catch (err) {
@@ -2466,33 +2745,26 @@ function doGet(e) {
     }
     try {
       return cachedJson("rep:resumen", CACHE_TTL_REPORTES, function () {
-        const RESUMEN_TAIL = 120;
-        const ss = SpreadsheetApp.getActiveSpreadsheet();
-        const records = [];
-        ss.getSheets().forEach(sheet => {
-          const empleado = sheet.getName();
-          if (HOJAS_NO_EMPLEADO.indexOf(empleado) !== -1) return;
-          const lastRow = sheet.getLastRow();
-          if (lastRow <= 1) return;
-          const numRows  = Math.min(lastRow - 1, RESUMEN_TAIL);
-          const startRow = lastRow - numRows + 1;
-          const data = sheet.getRange(startRow, 1, numRows, HEADERS.length).getValues();
-          data.forEach((row, i) => {
-            const lat = row[5], lon = row[6];
-            const tieneGPS = lat && lon && lat !== "No disponible" && lon !== "No disponible";
-            records.push({
-              fila:      startRow + i,   // nº de fila real en la hoja (para anular)
-              empleado:  empleado,
-              fecha:     fmtCell(row[0]),
-              servicio:  row[1],
-              direccion: row[2],
-              tipo:      row[3],
-              hora:      fmtCell(row[4]),
-              linkGPS:   tieneGPS ? `https://www.google.com/maps?q=${lat},${lon}` : "No disponible",
-              estado:    row[9] || "",
-              motivo:    (row[10] || "").toString()
-            });
-          });
+        // Las fichadas más recientes de TODOS, desde la base NUEVA (el front agrupa
+        // por día). `fila` = id de la fila (lo usa anular).
+        const data = supaSelect_("fichadas",
+          "order=id.desc&limit=3000" +
+          "&select=id,empleado,fecha,servicio,direccion,tipo,hora,latitud,longitud,estado,motivo_tardanza");
+        const records = data.map(function (r) {
+          const lat = r.latitud, lon = r.longitud;
+          const tieneGPS = lat && lon && lat !== "No disponible" && lon !== "No disponible";
+          return {
+            fila:      r.id,
+            empleado:  r.empleado,
+            fecha:     r.fecha,
+            servicio:  r.servicio,
+            direccion: r.direccion,
+            tipo:      r.tipo,
+            hora:      r.hora,
+            linkGPS:   tieneGPS ? `https://www.google.com/maps?q=${lat},${lon}` : "No disponible",
+            estado:    r.estado || "",
+            motivo:    (r.motivo_tardanza || "").toString()
+          };
         });
         return { status: "ok", records };
       });
@@ -2511,31 +2783,23 @@ function doGet(e) {
     }
     try {
       return cachedJson("rep:tardanzas", CACHE_TTL_REPORTES, function () {
-        const TARDANZAS_TAIL = 500;
-        const ss = SpreadsheetApp.getActiveSpreadsheet();
+        // Entradas marcadas "Tarde N min", de TODOS, desde la base NUEVA.
+        const data = supaSelect_("fichadas",
+          "estado=like.Tarde*&order=id.desc&limit=2000" +
+          "&select=id,empleado,servicio,tipo,fecha,hora,estado,motivo_tardanza");
         const records = [];
-        ss.getSheets().forEach(sheet => {
-          const empleado = sheet.getName();
-          if (HOJAS_NO_EMPLEADO.indexOf(empleado) !== -1) return;
-          const lastRow = sheet.getLastRow();
-          if (lastRow <= 1) return;
-          const numRows  = Math.min(lastRow - 1, TARDANZAS_TAIL);
-          const startRow = lastRow - numRows + 1;
-          const data = sheet.getRange(startRow, 1, numRows, HEADERS.length).getValues();
-          data.forEach((row, i) => {
-            const estado = (row[9] || "").toString();
-            const m = estado.match(/Tarde\s+(\d+)/);
-            if (!m) return;
-            records.push({
-              fila:     startRow + i,    // nº de fila real en la hoja (para anular)
-              empleado: empleado,
-              servicio: row[1],
-              tipo:     row[3],
-              fecha:    fmtCell(row[0]),
-              hora:     fmtCell(row[4]),
-              minutos:  Number(m[1]),
-              motivo:   (row[10] || "").toString()
-            });
+        data.forEach(function (r) {
+          const m = (r.estado || "").toString().match(/Tarde\s+(\d+)/);
+          if (!m) return;
+          records.push({
+            fila:     r.id,
+            empleado: r.empleado,
+            servicio: r.servicio,
+            tipo:     r.tipo,
+            fecha:    r.fecha,
+            hora:     r.hora,
+            minutos:  Number(m[1]),
+            motivo:   (r.motivo_tardanza || "").toString()
           });
         });
         return { status: "ok", records };
@@ -2552,27 +2816,21 @@ function doGet(e) {
     }
     try {
       const empleado = p.empleado;
-      const ss    = SpreadsheetApp.getActiveSpreadsheet();
-      const sheet = ss.getSheetByName(empleado);
-
-      if (!sheet || sheet.getLastRow() <= 1) {
-        return jsonOut({ status: "ok", records: [] });
-      }
-
-      const data = sheet.getDataRange().getValues();
+      const data = fichasVals_(empleado);  // fichadas desde la base NUEVA
+      if (!data.length) return jsonOut({ status: "ok", records: [] });
       // Mientras se valida, el tiempo extra solo lo ven los admins (no el empleado).
       const extraMap = TIEMPO_EXTRA_VISIBLE_EMPLEADO ? tiempoExtraMap(empleado) : {};
-      const records = data.slice(1).reverse().map(row => ({
-        fecha:    fmtCell(row[0]),
+      const records = data.reverse().map(row => ({
+        fecha:    row[0],
         servicio: row[1],
         tipo:     row[3],
-        hora:     fmtCell(row[4]),
+        hora:     row[4],
         lat:      row[5],
         lon:      row[6],
-        linkGPS:  typeof row[7] === "string" ? row[7] : (row[5] && row[6] ? `https://www.google.com/maps?q=${row[5]},${row[6]}` : "No disponible"),
+        linkGPS:  typeof row[7] === "string" && row[7] ? row[7] : (row[5] && row[6] ? `https://www.google.com/maps?q=${row[5]},${row[6]}` : "No disponible"),
         estado:   row[9] || "",
         motivo:   (row[10] || "").toString(),
-        extra:    (row[3] === "Salida") ? (extraMap[fmtCell(row[0]) + "|" + row[1]] || null) : null
+        extra:    (row[3] === "Salida") ? (extraMap[(row[0] || "") + "|" + row[1]] || null) : null
       }));
 
       return jsonOut({ status: "ok", records });
@@ -2589,22 +2847,17 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const sheet = getMaterialesSheet();
-      const col   = getServicioCol(sheet, p.servicio); // 1-based; crea la columna si falta
-      // Una sola lectura de toda la grilla (antes: 16 lecturas de la col A,
-      // una por producto). Mapeo producto -> fila en memoria. Los productos
-      // que todavía no tienen fila se reportan como disponibles (la fila se
-      // crea recién al "pedir").
-      const lastRow = sheet.getLastRow();
-      const lastCol = sheet.getLastColumn();
-      const grid = lastRow > 1 ? sheet.getRange(2, 1, lastRow - 1, lastCol).getValues() : [];
-      const filaPorProducto = {};
-      grid.forEach(r => { filaPorProducto[r[0]] = r; });
-      const productos = productosDeServicio(p.servicio).map(nombre => {
-        const r     = filaPorProducto[nombre];
-        const texto = (r ? (r[col - 1] || "") : "").toString();
-        const est   = parseEstadoCelda(texto);
-        return { nombre, estado: est.estado, cantidad: est.cantidad, fecha: est.fecha };
+      const map = {};
+      supaSelect_("materiales",
+        "servicio=eq." + supaEq_(p.servicio) + "&select=producto,estado,cantidad,fecha").forEach(function (r) {
+        map[(r.producto || "").toString()] = {
+          estado: (r.estado || "disponible").toString(),
+          cantidad: (r.cantidad || "").toString(), fecha: (r.fecha || "").toString()
+        };
+      });
+      const productos = productosDeServicio(p.servicio).map(function (nombre) {
+        const e = map[nombre] || { estado: "disponible", cantidad: "", fecha: "" };
+        return { nombre, estado: e.estado, cantidad: e.cantidad, fecha: e.fecha };
       });
       return jsonOut({ status: "ok", productos });
     } catch (err) {
@@ -2621,19 +2874,13 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "Producto inválido" });
     }
     try {
-      const sheet = getMaterialesSheet();
-      const row   = getProductoRow(sheet, p.producto);
-      const col   = getServicioCol(sheet, p.servicio);
-      const cell  = sheet.getRange(row, col);
-      const est   = parseEstadoCelda(cell.getValue());
-
+      const est = materialDe_(p.servicio, p.producto);
       if (est.estado !== "disponible") {
         return jsonOut({ status: "error", message: "Ese producto ya está pedido para este servicio" });
       }
-
       const cantidad = normalizarCantidad(p.cantidad);
       const fecha = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy");
-      cell.setNumberFormat("@").setValue("PEDIDO " + cantidad + " " + fecha);
+      setMaterial_(p.servicio, p.producto, "pedido", cantidad, fecha);
       logPedido(p.empleado, p.servicio, p.producto, "Pedido", cantidad);
       return jsonOut({ status: "ok" });
     } catch (err) {
@@ -2650,18 +2897,12 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "Producto inválido" });
     }
     try {
-      const sheet = getMaterialesSheet();
-      const row   = getProductoRow(sheet, p.producto);
-      const col   = getServicioCol(sheet, p.servicio);
-      const cell  = sheet.getRange(row, col);
-      const est   = parseEstadoCelda(cell.getValue());
-
+      const est = materialDe_(p.servicio, p.producto);
       if (est.estado !== "pedido") {
         return jsonOut({ status: "error", message: "Ese producto no está pendiente de compra" });
       }
-
       // Mantiene la cantidad y la fecha original del pedido; solo cambia el estado.
-      cell.setNumberFormat("@").setValue("COMPRADO " + est.cantidad + " " + est.fecha);
+      setMaterial_(p.servicio, p.producto, "comprado", est.cantidad, est.fecha);
       logPedido(p.admin, p.servicio, p.producto, "Comprado", est.cantidad);
       return jsonOut({ status: "ok" });
     } catch (err) {
@@ -2679,18 +2920,12 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "Producto inválido" });
     }
     try {
-      const sheet = getMaterialesSheet();
-      const row   = getProductoRow(sheet, p.producto);
-      const col   = getServicioCol(sheet, p.servicio);
-      const cell  = sheet.getRange(row, col);
-      const est   = parseEstadoCelda(cell.getValue());
-
+      const est = materialDe_(p.servicio, p.producto);
       if (est.estado !== "comprado") {
         return jsonOut({ status: "error", message: "Ese producto no está comprado (listo para retirar)" });
       }
-
       // Mantiene cantidad y fecha original; solo cambia el estado.
-      cell.setNumberFormat("@").setValue("RETIRADO " + est.cantidad + " " + est.fecha);
+      setMaterial_(p.servicio, p.producto, "retirado", est.cantidad, est.fecha);
       logPedido(p.usuario, p.servicio, p.producto, "Retirado", est.cantidad);
       return jsonOut({ status: "ok" });
     } catch (err) {
@@ -2709,17 +2944,11 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "Producto inválido" });
     }
     try {
-      const sheet = getMaterialesSheet();
-      const row   = getProductoRow(sheet, p.producto);
-      const col   = getServicioCol(sheet, p.servicio);
-      const cell  = sheet.getRange(row, col);
-      const est   = parseEstadoCelda(cell.getValue());
-
+      const est = materialDe_(p.servicio, p.producto);
       if (est.estado === "disponible") {
         return jsonOut({ status: "error", message: "No hay un pedido pendiente para este producto" });
       }
-
-      cell.setValue("");
+      setMaterial_(p.servicio, p.producto, "disponible");
       logPedido(p.empleado, p.servicio, p.producto, "Recibido", est.cantidad);
       return jsonOut({ status: "ok" });
     } catch (err) {
@@ -2742,12 +2971,8 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "Nada para guardar" });
     }
     try {
-      const sheet    = getMaterialesSheet();
-      const header   = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getValues()[0];
-      const tieneCol = header.indexOf(p.servicio) !== -1;
-      // Servicio conocido o con columna ya creada (evita columnas basura por typo;
-      // la UI solo manda servicios de la lista).
-      if (!serviciosConocidos()[p.servicio] && !tieneCol) {
+      // La UI solo manda servicios de la lista conocida.
+      if (!serviciosConocidos()[p.servicio]) {
         return jsonOut({ status: "error", message: "Servicio inválido" });
       }
       const tz = Session.getScriptTimeZone();
@@ -2757,16 +2982,12 @@ function doGet(e) {
         const estado   = (it.estado || "").toString().toLowerCase();
         if (!esProductoValido(p.servicio, producto)) return;
         if (["disponible", "pedido", "comprado", "retirado"].indexOf(estado) === -1) return;
-        if (estado === "disponible" && !tieneCol) return; // nada que liberar
 
-        const row  = getProductoRow(sheet, producto);
-        const col  = getServicioCol(sheet, p.servicio);
-        const cell = sheet.getRange(row, col);
-        const prev = parseEstadoCelda(cell.getValue());
+        const prev = materialDe_(p.servicio, producto);
 
         if (estado === "disponible") {
           if (prev.estado !== "disponible") {
-            cell.setValue("");
+            setMaterial_(p.servicio, producto, "disponible");
             logPedido(p.admin, p.servicio, producto, "Liberado", prev.cantidad || "");
             aplicados++;
           }
@@ -2774,9 +2995,8 @@ function doGet(e) {
         }
         const cant   = normalizarCantidad(it.cantidad || prev.cantidad || 1);
         const fecha  = prev.fecha || Utilities.formatDate(new Date(), tz, "dd/MM/yyyy");
-        const kw     = estado === "pedido" ? "PEDIDO" : estado === "comprado" ? "COMPRADO" : "RETIRADO";
         const accion = estado === "pedido" ? "Pedido" : estado === "comprado" ? "Comprado" : "Retirado";
-        cell.setNumberFormat("@").setValue(kw + " " + cant + " " + fecha);
+        setMaterial_(p.servicio, producto, estado, cant, fecha);
         logPedido(p.admin, p.servicio, producto, accion, cant);
         aplicados++;
       });
@@ -2802,33 +3022,26 @@ function doGet(e) {
     }
     let itemsObj = {};
     try { itemsObj = JSON.parse(p.items || "{}"); } catch (e) { itemsObj = {}; }
-    const nItems = SUPERVISION_ITEMS.length;
-    const fila = [];
-    for (let i = 0; i < SUPERVISION_HEADERS.length; i++) fila.push("");
-    let algunItem = false;
-    SUPERVISION_ITEMS.forEach(function (it, i) {
+    const itemsOut = {};
+    SUPERVISION_ITEMS.forEach(function (it) {
       const nivel = (itemsObj[it] || "").toString().trim();
-      if (SUPERVISION_NIVELES.indexOf(nivel) !== -1) { fila[4 + i] = nivel; algunItem = true; }
+      if (SUPERVISION_NIVELES.indexOf(nivel) !== -1) itemsOut[it] = nivel;
     });
-    if (!algunItem) {
+    if (!Object.keys(itemsOut).length) {
       return jsonOut({ status: "error", message: "Puntuá al menos un ítem de la checklist" });
     }
     try {
-      const sheet = getSupervisionesSheet();
       const tz = Session.getScriptTimeZone();
       const now = new Date();
-      fila[0] = Utilities.formatDate(now, tz, "dd/MM/yyyy");
-      fila[1] = Utilities.formatDate(now, tz, "HH:mm:ss");
-      fila[2] = p.usuario;
-      fila[3] = p.servicio;
-      fila[4 + nItems]     = (p.observaciones || "").toString();
-      fila[4 + nItems + 1] = lat;
-      fila[4 + nItems + 2] = lon;
-      fila[4 + nItems + 3] = "https://www.google.com/maps?q=" + lat + "," + lon;
-      fila[4 + nItems + 4] = (p.precision || "").toString();
-      const r = sheet.getLastRow() + 1;
-      sheet.getRange(r, 1, 1, 2).setNumberFormat("@"); // fecha/hora como texto
-      sheet.getRange(r, 1, 1, fila.length).setValues([fila]);
+      supaInsertRet_("supervisiones", {
+        fecha: Utilities.formatDate(now, tz, "dd/MM/yyyy"),
+        hora: Utilities.formatDate(now, tz, "HH:mm:ss"),
+        supervisor: p.usuario, servicio: p.servicio,
+        items: itemsOut, observaciones: (p.observaciones || "").toString(),
+        latitud: lat, longitud: lon,
+        link_gps: "https://www.google.com/maps?q=" + lat + "," + lon,
+        precision_m: (p.precision || "").toString()
+      }, false);
       return jsonOut({ status: "ok" });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -2871,26 +3084,11 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const sheet   = getMaterialesSheet();
-      const lastRow = sheet.getLastRow();
-      const lastCol = sheet.getLastColumn();
-      const records = [];
-      if (lastRow > 1 && lastCol > 1) {
-        const grid = sheet.getRange(1, 1, lastRow, lastCol).getValues();
-        const encabezado = grid[0];
-        for (let c = 1; c < lastCol; c++) {
-          const servicio = (encabezado[c] || "").toString();
-          if (servicio === "" || servicio === "Total" || servicio === "Producto") continue;
-          for (let r = 1; r < lastRow; r++) {
-            const producto = (grid[r][0] || "").toString();
-            if (producto === "") continue;
-            const est = parseEstadoCelda(grid[r][c]);
-            if (est.estado === "comprado") {
-              records.push({ servicio: servicio, producto: producto, cantidad: est.cantidad, fecha: est.fecha });
-            }
-          }
-        }
-      }
+      const records = supaSelect_("materiales", "estado=eq.comprado&select=servicio,producto,cantidad,fecha")
+        .map(function (r) {
+          return { servicio: r.servicio, producto: r.producto,
+                   cantidad: (r.cantidad || "").toString(), fecha: (r.fecha || "").toString() };
+        });
       return jsonOut({ status: "ok", records: records });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -2919,32 +3117,12 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const sheet   = getMaterialesSheet();
-      const lastRow = sheet.getLastRow();
-      const lastCol = sheet.getLastColumn();
-      const records = [];
-      if (lastRow > 1 && lastCol > 1) {
-        const grid       = sheet.getRange(1, 1, lastRow, lastCol).getValues();
-        const encabezado = grid[0]; // fila 1: [Producto, Total, servicio1, servicio2, ...]
-        // Las columnas de servicio son todas menos "Producto" (A) y "Total" (B).
-        for (let c = 1; c < lastCol; c++) {
-          const servicio = (encabezado[c] || "").toString();
-          if (servicio === "" || servicio === "Total" || servicio === "Producto") continue;
-          for (let r = 1; r < lastRow; r++) {
-            const producto = (grid[r][0] || "").toString();
-            if (producto === "") continue;
-            const est = parseEstadoCelda(grid[r][c]);
-            if (est.estado === "pedido" || est.estado === "comprado") {
-              records.push({
-                servicio, producto,
-                estado:   est.estado,
-                cantidad: est.cantidad,
-                fecha:    est.fecha
-              });
-            }
-          }
-        }
-      }
+      const records = supaSelect_("materiales",
+        "estado=in.(pedido,comprado)&select=servicio,producto,estado,cantidad,fecha")
+        .map(function (r) {
+          return { servicio: r.servicio, producto: r.producto, estado: (r.estado || "").toString(),
+                   cantidad: (r.cantidad || "").toString(), fecha: (r.fecha || "").toString() };
+        });
       return jsonOut({ status: "ok", records });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -2959,20 +3137,12 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const sheet = getHistorialPedidosSheet();
-      if (sheet.getLastRow() <= 1) {
-        return jsonOut({ status: "ok", records: [] });
-      }
-      const data = sheet.getDataRange().getValues();
-      const records = data.slice(1).map(row => ({
-        fecha:    fmtCell(row[0]),
-        hora:     fmtCell(row[1]),
-        empleado: row[2],
-        servicio: row[3],
-        producto: row[4],
-        accion:   row[5],
-        cantidad: row[6] != null ? row[6].toString() : ""
-      }));
+      const records = supaSelect_("historial_pedidos",
+        "order=id&select=fecha,hora,empleado,servicio,producto,accion,cantidad")
+        .map(function (r) {
+          return { fecha: r.fecha, hora: r.hora, empleado: r.empleado, servicio: r.servicio,
+                   producto: r.producto, accion: r.accion, cantidad: (r.cantidad != null ? r.cantidad.toString() : "") };
+        });
       return jsonOut({ status: "ok", records });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -2986,22 +3156,13 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const sheet = getHistorialPedidosSheet();
-      if (sheet.getLastRow() <= 1) {
-        return jsonOut({ status: "ok", records: [] });
-      }
-      const data = sheet.getDataRange().getValues();
-      const records = data.slice(1)
-        .filter(row => row[3] === p.servicio)
+      const records = supaSelect_("historial_pedidos",
+        "servicio=eq." + supaEq_(p.servicio) + "&order=id&select=fecha,hora,empleado,producto,accion,cantidad")
         .reverse()
-        .map(row => ({
-          fecha:    fmtCell(row[0]),
-          hora:     fmtCell(row[1]),
-          empleado: row[2],
-          producto: row[4],
-          accion:   row[5],
-          cantidad: row[6] != null ? row[6].toString() : ""
-        }));
+        .map(function (r) {
+          return { fecha: r.fecha, hora: r.hora, empleado: r.empleado, producto: r.producto,
+                   accion: r.accion, cantidad: (r.cantidad != null ? r.cantidad.toString() : "") };
+        });
       return jsonOut({ status: "ok", records });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3040,12 +3201,12 @@ function doGet(e) {
       }
     }
     try {
-      const sheet = getVacacionesSheet();
-      const id    = Utilities.getUuid().slice(0, 8);
-      const now   = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");
-      const row   = sheet.getLastRow() + 1;
-      sheet.getRange(row, 1, 1, VACAS_HEADERS.length).setNumberFormat("@")
-        .setValues([[id, p.empleado, desde, hasta, String(dias), "Pendiente", now, "", tipo]]);
+      const id  = Utilities.getUuid().slice(0, 8);
+      const now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");
+      supaInsertRet_("vacaciones", {
+        app_id: id, empleado: p.empleado, desde: desde, hasta: hasta, dias: String(dias),
+        estado: "Pendiente", solicitado: now, resuelto: "", tipo: tipo
+      }, false);
       return jsonOut({ status: "ok" });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3059,10 +3220,7 @@ function doGet(e) {
     }
     try {
       const saldo = saldoVacaciones(p.empleado);
-      const sheet = getVacacionesSheet();
-      if (sheet.getLastRow() <= 1) return jsonOut({ status: "ok", records: [], saldo });
-      const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, VACAS_HEADERS.length).getValues();
-      const records = data
+      const records = vacacionesVals_()
         .filter(r => (r[1] || "").toString() === p.empleado)
         .map(r => ({ id: r[0], desde: r[2], hasta: r[3], dias: r[4], estado: r[5], solicitado: r[6], tipo: (r[8] || "Vacaciones").toString() }))
         .reverse();
@@ -3078,10 +3236,7 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const sheet = getVacacionesSheet();
-      if (sheet.getLastRow() <= 1) return jsonOut({ status: "ok", records: [] });
-      const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, VACAS_HEADERS.length).getValues();
-      const records = data.map(r => ({
+      const records = vacacionesVals_().map(r => ({
         id: r[0], empleado: r[1], desde: r[2], hasta: r[3], dias: r[4], estado: r[5], solicitado: r[6],
         tipo: (r[8] || "Vacaciones").toString()
       })).reverse();
@@ -3100,16 +3255,12 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "Estado inválido" });
     }
     try {
-      const sheet = getVacacionesSheet();
-      const last  = sheet.getLastRow();
-      if (last <= 1) return jsonOut({ status: "error", message: "No hay solicitudes" });
-      const ids = sheet.getRange(2, 1, last - 1, 1).getValues().flat();
-      const idx = ids.findIndex(v => (v || "").toString() === p.id);
-      if (idx === -1) return jsonOut({ status: "error", message: "Solicitud no encontrada" });
-      const row = idx + 2;
-      sheet.getRange(row, 6).setValue(p.estado);
-      sheet.getRange(row, 8).setNumberFormat("@")
-        .setValue(Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm"));
+      const existe = supaSelect_("vacaciones", "app_id=eq." + supaEq_(p.id) + "&select=id&limit=1");
+      if (!existe.length) return jsonOut({ status: "error", message: "Solicitud no encontrada" });
+      supaUpdate_("vacaciones", "app_id=eq." + supaEq_(p.id), {
+        estado: p.estado,
+        resuelto: Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm")
+      });
       return jsonOut({ status: "ok" });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3130,10 +3281,7 @@ function doGet(e) {
     if (!libre && !esEmpleado(suplente)) return jsonOut({ status: "error", message: "Suplente inválido" });
     if (!serviciosConocidos()[p.servicio]) return jsonOut({ status: "error", message: "Servicio inválido" });
     try {
-      const vs = getVacacionesSheet();
-      if (vs.getLastRow() <= 1) return jsonOut({ status: "error", message: "Vacación no encontrada" });
-      const vdata = vs.getRange(2, 1, vs.getLastRow() - 1, VACAS_HEADERS.length).getValues();
-      const v = vdata.find(r => (r[0] || "").toString() === p.vacacionId);
+      const v = vacacionesVals_().find(r => (r[0] || "").toString() === p.vacacionId);
       if (!v) return jsonOut({ status: "error", message: "Vacación no encontrada" });
       if ((v[5] || "").toString() !== "Aceptada") {
         return jsonOut({ status: "error", message: "La vacación no está aceptada" });
@@ -3142,18 +3290,17 @@ function doGet(e) {
       if (!libre && suplente === titular) {
         return jsonOut({ status: "error", message: "El suplente no puede ser el mismo empleado" });
       }
-      const cs = getCoberturasSheet();
-      if (cs.getLastRow() > 1) {
-        const cdata = cs.getRange(2, 1, cs.getLastRow() - 1, COBERTURAS_HEADERS.length).getValues();
-        if (cdata.some(r => (r[1] || "").toString() === p.vacacionId && (r[2] || "").toString() === p.servicio)) {
-          return jsonOut({ status: "error", message: "Ese servicio ya tiene una opción asignada" });
-        }
+      const dup = supaSelect_("coberturas",
+        "vacacion_id=eq." + supaEq_(p.vacacionId) + "&servicio=eq." + supaEq_(p.servicio) + "&select=id&limit=1");
+      if (dup.length) {
+        return jsonOut({ status: "error", message: "Ese servicio ya tiene una opción asignada" });
       }
       const id  = Utilities.getUuid().slice(0, 8);
       const now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");
-      const row = cs.getLastRow() + 1;
-      cs.getRange(row, 1, 1, COBERTURAS_HEADERS.length).setNumberFormat("@")
-        .setValues([[id, p.vacacionId, p.servicio, titular, suplente, desde, hasta, now]]);
+      supaInsertRet_("coberturas", {
+        app_id: id, vacacion_id: p.vacacionId, servicio: p.servicio, titular: titular,
+        suplente: suplente, desde: desde, hasta: hasta, asignado: now
+      }, false);
       return jsonOut({ status: "ok" });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3166,13 +3313,9 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const cs = getCoberturasSheet();
-      const last = cs.getLastRow();
-      if (last <= 1) return jsonOut({ status: "error", message: "No hay coberturas" });
-      const ids = cs.getRange(2, 1, last - 1, 1).getValues().flat();
-      const idx = ids.findIndex(v => (v || "").toString() === p.id);
-      if (idx === -1) return jsonOut({ status: "error", message: "Cobertura no encontrada" });
-      cs.deleteRow(idx + 2);
+      const existe = supaSelect_("coberturas", "app_id=eq." + supaEq_(p.id) + "&select=id&limit=1");
+      if (!existe.length) return jsonOut({ status: "error", message: "Cobertura no encontrada" });
+      supaDelete_("coberturas", "app_id=eq." + supaEq_(p.id));
       return jsonOut({ status: "ok" });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3185,10 +3328,7 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const cs = getCoberturasSheet();
-      if (cs.getLastRow() <= 1) return jsonOut({ status: "ok", records: [] });
-      const data = cs.getRange(2, 1, cs.getLastRow() - 1, COBERTURAS_HEADERS.length).getValues();
-      const records = data.map(r => ({
+      const records = coberturasVals_().map(r => ({
         id: r[0], vacacionId: r[1], servicio: r[2], titular: r[3], suplente: r[4], desde: r[5], hasta: r[6]
       }));
       return jsonOut({ status: "ok", records });
@@ -3216,12 +3356,12 @@ function doGet(e) {
     if (isNaN(fechaAInt(fecha))) return jsonOut({ status: "error", message: "Fecha inválida" });
     if (!/^\d{1,2}:\d{2}$/.test(hora)) return jsonOut({ status: "error", message: "Hora inválida" });
     try {
-      const sheet = getPermisosSheet();
-      const id    = Utilities.getUuid().slice(0, 8);
-      const now   = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");
-      const row   = sheet.getLastRow() + 1;
-      sheet.getRange(row, 1, 1, PERMISOS_HEADERS.length).setNumberFormat("@")
-        .setValues([[id, p.empleado, fecha, servicio, tipo, hora, "Pendiente", now, (p.motivo || "").toString()]]);
+      const id  = Utilities.getUuid().slice(0, 8);
+      const now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");
+      supaInsertRet_("permisos", {
+        app_id: id, empleado: p.empleado, fecha: fecha, servicio: servicio, tipo: tipo,
+        hora: hora, estado: "Pendiente", solicitado: now, motivo: (p.motivo || "").toString()
+      }, false);
       return jsonOut({ status: "ok" });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3234,12 +3374,9 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const sheet = getPermisosSheet();
-      if (sheet.getLastRow() <= 1) return jsonOut({ status: "ok", records: [] });
-      const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, PERMISOS_HEADERS.length).getValues();
-      const records = data
-        .filter(r => (r[1] || "").toString() === p.empleado)
-        .map(r => ({ id: r[0], fecha: r[2], servicio: r[3], tipo: r[4], hora: r[5], estado: r[6], motivo: (r[8] || "").toString() }))
+      const records = supaSelect_("permisos",
+        "empleado=eq." + supaEq_(p.empleado) + "&order=id&select=app_id,fecha,servicio,tipo,hora,estado,motivo")
+        .map(r => ({ id: r.app_id, fecha: r.fecha, servicio: r.servicio, tipo: r.tipo, hora: r.hora, estado: r.estado, motivo: (r.motivo || "").toString() }))
         .reverse();
       return jsonOut({ status: "ok", records });
     } catch (err) {
@@ -3253,12 +3390,10 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const sheet = getPermisosSheet();
-      if (sheet.getLastRow() <= 1) return jsonOut({ status: "ok", records: [] });
-      const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, PERMISOS_HEADERS.length).getValues();
-      const records = data.map(r => ({
-        id: r[0], empleado: r[1], fecha: r[2], servicio: r[3], tipo: r[4], hora: r[5], estado: r[6], motivo: (r[8] || "").toString()
-      })).reverse();
+      const records = supaSelect_("permisos",
+        "order=id&select=app_id,empleado,fecha,servicio,tipo,hora,estado,motivo")
+        .map(r => ({ id: r.app_id, empleado: r.empleado, fecha: r.fecha, servicio: r.servicio, tipo: r.tipo, hora: r.hora, estado: r.estado, motivo: (r.motivo || "").toString() }))
+        .reverse();
       return jsonOut({ status: "ok", records });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3274,13 +3409,9 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "Estado inválido" });
     }
     try {
-      const sheet = getPermisosSheet();
-      const last  = sheet.getLastRow();
-      if (last <= 1) return jsonOut({ status: "error", message: "No hay permisos" });
-      const ids = sheet.getRange(2, 1, last - 1, 1).getValues().flat();
-      const idx = ids.findIndex(v => (v || "").toString() === p.id);
-      if (idx === -1) return jsonOut({ status: "error", message: "Permiso no encontrado" });
-      sheet.getRange(idx + 2, 7).setValue(p.estado);
+      const existe = supaSelect_("permisos", "app_id=eq." + supaEq_(p.id) + "&select=id&limit=1");
+      if (!existe.length) return jsonOut({ status: "error", message: "Permiso no encontrado" });
+      supaUpdate_("permisos", "app_id=eq." + supaEq_(p.id), { estado: p.estado });
       return jsonOut({ status: "ok" });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3294,12 +3425,9 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const cs = getCoberturasSheet();
-      if (cs.getLastRow() <= 1) return jsonOut({ status: "ok", records: [] });
-      const data = cs.getRange(2, 1, cs.getLastRow() - 1, COBERTURAS_HEADERS.length).getValues();
       const hoy = fechaAInt(p.fecha ||
         Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy"));
-      const records = data.filter(r => {
+      const records = coberturasVals_().filter(r => {
         if ((r[4] || "").toString() !== p.empleado) return false;
         const d = fechaAInt(r[5]), h = fechaAInt(r[6]);
         return !isNaN(d) && !isNaN(h) && !isNaN(hoy) && hoy >= d && hoy <= h;
@@ -3320,13 +3448,10 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const cs = getCoberturasSheet();
-      if (cs.getLastRow() <= 1) return jsonOut({ status: "ok", records: [] });
-      const data = cs.getRange(2, 1, cs.getLastRow() - 1, COBERTURAS_HEADERS.length).getValues();
       const hoyInt = fechaAInt(p.fecha ||
         Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy"));
       const records = [];
-      data.forEach(r => {
+      coberturasVals_().forEach(r => {
         if ((r[4] || "").toString() !== p.empleado) return;
         const servicio = (r[2] || "").toString();
         const titular  = (r[3] || "").toString();
@@ -3370,17 +3495,17 @@ function doGet(e) {
         try { resoluciones = JSON.parse(p.resoluciones) || []; }
         catch (e) { return jsonOut({ status: "error", message: "Resoluciones inválidas" }); }
       }
-      const fs  = getFinalesSheet();
       const id  = Utilities.getUuid().slice(0, 8);
       // Resuelve/valida los conflictos ANTES de escribir el evento (las coberturas
       // solo se crean si todo está resuelto). Si falta algo, no se guarda nada.
       const rc = aplicarResolucionesFinal(id, p.fecha, empleados, resoluciones);
       if (rc.error) return jsonOut({ status: "error", message: rc.error });
       const now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");
-      const row = fs.getLastRow() + 1;
-      fs.getRange(row, 1, 1, FINALES_HEADERS.length).setNumberFormat("@")
-        .setValues([[id, p.fecha, inicio, fin, direccion, empleados.join(" | "),
-                     (p.nota || "").toString().trim(), now, tipo, ""]]);
+      supaInsertRet_("finales_obra", {
+        app_id: id, fecha: p.fecha, inicio: inicio, fin: fin, direccion: direccion,
+        empleados: empleados.join(" | "), nota: (p.nota || "").toString().trim(),
+        creado: now, tipo: tipo, serie_id: ""
+      }, false);
       return jsonOut({ status: "ok", id });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3431,7 +3556,6 @@ function doGet(e) {
         if (v.error) return jsonOut({ status: "error", message: v.error });
       }
       // Todo válido: crea la serie (eventos + coberturas por fecha).
-      const fs  = getFinalesSheet();
       const serieId = Utilities.getUuid().slice(0, 8);
       const now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");
       const nota = (p.nota || "").toString().trim();
@@ -3441,10 +3565,10 @@ function doGet(e) {
         const eventId = Utilities.getUuid().slice(0, 8);
         const v = validarResolucionesFinal(fechas[i], empleados, resoluciones);
         escribirCoberturasFinal(eventId, fechas[i], v.aCrear);
-        filas.push([eventId, fechas[i], inicio, fin, direccion, empStr, nota, now, tipo, serieId]);
+        filas.push({ app_id: eventId, fecha: fechas[i], inicio: inicio, fin: fin, direccion: direccion,
+                     empleados: empStr, nota: nota, creado: now, tipo: tipo, serie_id: serieId });
       }
-      const start = fs.getLastRow() + 1;
-      fs.getRange(start, 1, filas.length, FINALES_HEADERS.length).setNumberFormat("@").setValues(filas);
+      supaInsertRet_("finales_obra", filas, false);
       return jsonOut({ status: "ok", serieId, creados: fechas.length });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3457,20 +3581,11 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const fs = getFinalesSheet();
-      const last = fs.getLastRow();
-      if (last <= 1) return jsonOut({ status: "error", message: "No hay eventos" });
-      const data = fs.getRange(2, 1, last - 1, FINALES_HEADERS.length).getValues();
-      let borrados = 0;
-      for (let i = data.length - 1; i >= 0; i--) {
-        if ((data[i][9] || "").toString() === p.serieId) {
-          borrarCoberturasDeFinal((data[i][0] || "").toString());
-          fs.deleteRow(i + 2);
-          borrados++;
-        }
-      }
-      if (!borrados) return jsonOut({ status: "error", message: "Serie no encontrada" });
-      return jsonOut({ status: "ok", borrados });
+      const finales = supaSelect_("finales_obra", "serie_id=eq." + supaEq_(p.serieId) + "&select=app_id");
+      if (!finales.length) return jsonOut({ status: "error", message: "Serie no encontrada" });
+      finales.forEach(function (f) { borrarCoberturasDeFinal(f.app_id); });
+      supaDelete_("finales_obra", "serie_id=eq." + supaEq_(p.serieId));
+      return jsonOut({ status: "ok", borrados: finales.length });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
     }
@@ -3482,14 +3597,13 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const fs = getFinalesSheet();
-      if (fs.getLastRow() <= 1) return jsonOut({ status: "ok", records: [] });
-      const data = fs.getRange(2, 1, fs.getLastRow() - 1, FINALES_HEADERS.length).getValues();
-      const records = data.map(r => ({
-        id: r[0], fecha: r[1], inicio: r[2], fin: r[3], direccion: r[4],
-        empleados: (r[5] || "").toString().split("|").map(s => s.trim()).filter(Boolean),
-        nota: r[6], tipo: (r[8] || "Final de obra").toString(), serieId: (r[9] || "").toString()
-      }));
+      const records = supaSelect_("finales_obra",
+        "select=app_id,fecha,inicio,fin,direccion,empleados,nota,tipo,serie_id")
+        .map(r => ({
+          id: r.app_id, fecha: r.fecha, inicio: r.inicio, fin: r.fin, direccion: r.direccion,
+          empleados: (r.empleados || "").toString().split("|").map(s => s.trim()).filter(Boolean),
+          nota: r.nota, tipo: (r.tipo || "Final de obra").toString(), serieId: (r.serie_id || "").toString()
+        }));
       records.sort((a, b) => fechaAInt(b.fecha) - fechaAInt(a.fecha));
       return jsonOut({ status: "ok", records });
     } catch (err) {
@@ -3524,22 +3638,16 @@ function doGet(e) {
         try { resoluciones = JSON.parse(p.resoluciones) || []; }
         catch (e) { return jsonOut({ status: "error", message: "Resoluciones inválidas" }); }
       }
-      const fs = getFinalesSheet();
-      const last = fs.getLastRow();
-      if (last <= 1) return jsonOut({ status: "error", message: "No hay eventos programados" });
-      const ids = fs.getRange(2, 1, last - 1, 1).getValues().flat();
-      const idx = ids.findIndex(v => (v || "").toString() === p.id);
-      if (idx === -1) return jsonOut({ status: "error", message: "No encontrado" });
+      const existe = supaSelect_("finales_obra", "app_id=eq." + supaEq_(p.id) + "&select=id&limit=1");
+      if (!existe.length) return jsonOut({ status: "error", message: "No encontrado" });
       // Revalida/reasigna conflictos (recrea las coberturas fo: de este evento)
-      // ANTES de sobrescribir la fila. Si falta resolver algo, no se guarda.
+      // ANTES de sobrescribir. Si falta resolver algo, no se guarda.
       const rc = aplicarResolucionesFinal(p.id, p.fecha, empleados, resoluciones);
       if (rc.error) return jsonOut({ status: "error", message: rc.error });
-      // Sobrescribe fecha/inicio/fin/direccion/empleados/nota (cols 2–7) y tipo
-      // (col 9); conserva el id (col 1) y la fecha de creación (col 8).
-      fs.getRange(idx + 2, 2, 1, 6).setNumberFormat("@")
-        .setValues([[p.fecha, inicio, fin, direccion, empleados.join(" | "),
-                     (p.nota || "").toString().trim()]]);
-      fs.getRange(idx + 2, 9).setNumberFormat("@").setValue(tipo);
+      supaUpdate_("finales_obra", "app_id=eq." + supaEq_(p.id), {
+        fecha: p.fecha, inicio: inicio, fin: fin, direccion: direccion,
+        empleados: empleados.join(" | "), nota: (p.nota || "").toString().trim(), tipo: tipo
+      });
       return jsonOut({ status: "ok", id: p.id });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3552,13 +3660,9 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const fs = getFinalesSheet();
-      const last = fs.getLastRow();
-      if (last <= 1) return jsonOut({ status: "error", message: "No hay finales de obra" });
-      const ids = fs.getRange(2, 1, last - 1, 1).getValues().flat();
-      const idx = ids.findIndex(v => (v || "").toString() === p.id);
-      if (idx === -1) return jsonOut({ status: "error", message: "No encontrado" });
-      fs.deleteRow(idx + 2);
+      const existe = supaSelect_("finales_obra", "app_id=eq." + supaEq_(p.id) + "&select=id&limit=1");
+      if (!existe.length) return jsonOut({ status: "error", message: "No encontrado" });
+      supaDelete_("finales_obra", "app_id=eq." + supaEq_(p.id));
       borrarCoberturasDeFinal(p.id); // limpia las reasignaciones de este Final
       return jsonOut({ status: "ok" });
     } catch (err) {
@@ -3574,20 +3678,17 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const fs = getFinalesSheet();
-      if (fs.getLastRow() <= 1) return jsonOut({ status: "ok", records: [] });
-      const data = fs.getRange(2, 1, fs.getLastRow() - 1, FINALES_HEADERS.length).getValues();
       const hoyInt = fechaAInt(p.fecha ||
         Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy"));
       const records = [];
-      data.forEach(r => {
-        const empleados = (r[5] || "").toString().split("|").map(s => s.trim()).filter(Boolean);
+      supaSelect_("finales_obra", "select=app_id,fecha,inicio,fin,direccion,empleados,nota,tipo").forEach(r => {
+        const empleados = (r.empleados || "").toString().split("|").map(s => s.trim()).filter(Boolean);
         if (empleados.indexOf(p.empleado) === -1) return;
-        const fInt = fechaAInt(r[1]);
+        const fInt = fechaAInt(r.fecha);
         if (!isNaN(fInt) && !isNaN(hoyInt) && fInt < hoyInt) return; // ya pasó
         records.push({
-          id: r[0], fecha: r[1], inicio: r[2], fin: r[3], direccion: r[4], nota: r[6],
-          tipo: (r[8] || "Final de obra").toString(),
+          id: r.app_id, fecha: r.fecha, inicio: r.inicio, fin: r.fin, direccion: r.direccion, nota: r.nota,
+          tipo: (r.tipo || "Final de obra").toString(),
           companeros: empleados.filter(e => e !== p.empleado)
         });
       });
@@ -3621,26 +3722,22 @@ function doGet(e) {
       const visibles = (esAdm || esSup || esEmpDepto) ? CLIENTE_EDIFICIOS : edificiosDeCliente(p.admin);
       const nombresVisibles = {};
       visibles.forEach(function (e) { nombresVisibles[e.nombre] = true; });
-      const sheet = getSolicitudesSheet();
       const pend = {};        // "edificio||depto" -> [solicitudes pendientes] (varias, en días distintos)
       const hechas = [];      // historial (más nuevo arriba)
-      if (sheet.getLastRow() > 1) {
-        const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, SOLICITUDES_HEADERS.length).getValues();
-        data.forEach(function (r, i) {
-          const sol = {
-            id: r[0], edificio: r[1], depto: r[2], estado: r[3], fecha: r[4],
-            desde: r[5], hasta: r[6],
-            tareas: (r[7] || "").toString().split("|").map(function (s) { return s.trim(); }).filter(Boolean),
-            nota: r[8], creado: r[9], hechoPor: r[10], fechaHecho: r[11],
-            supervisadoPor: r[12], fechaSupervisado: r[13], fila: i + 2
-          };
-          if (!nombresVisibles[sol.edificio]) return; // fuera del alcance del que consulta
-          if (sol.estado === "Pendiente") {
-            const k = sol.edificio + "||" + sol.depto;
-            (pend[k] = pend[k] || []).push(sol);
-          } else if (sol.estado === "Hecho" || sol.estado === "Supervisado") hechas.push(sol);
-        });
-      }
+      solicitudesVals_().forEach(function (r, i) {
+        const sol = {
+          id: r[0], edificio: r[1], depto: r[2], estado: r[3], fecha: r[4],
+          desde: r[5], hasta: r[6],
+          tareas: (r[7] || "").toString().split("|").map(function (s) { return s.trim(); }).filter(Boolean),
+          nota: r[8], creado: r[9], hechoPor: r[10], fechaHecho: r[11],
+          supervisadoPor: r[12], fechaSupervisado: r[13], fila: i
+        };
+        if (!nombresVisibles[sol.edificio]) return; // fuera del alcance del que consulta
+        if (sol.estado === "Pendiente") {
+          const k = sol.edificio + "||" + sol.depto;
+          (pend[k] = pend[k] || []).push(sol);
+        } else if (sol.estado === "Hecho" || sol.estado === "Supervisado") hechas.push(sol);
+      });
       hechas.sort(function (a, b) { return (b.fila) - (a.fila); });
       const edificios = visibles.map(function (e) {
         return {
@@ -3688,27 +3785,20 @@ function doGet(e) {
       const tareas = (p.tareas || "").toString().split("|").map(function (s) { return s.trim(); })
         .filter(function (s) { return s && esTareaValida(s); });
       if (!tareas.length) return jsonOut({ status: "error", message: "Elegí al menos una tarea" });
-      const sheet = getSolicitudesSheet();
       // Candado: se permiten varias limpiezas pendientes para el mismo depto
       // siempre que sean en días distintos. Solo se bloquea si ya hay una
-      // pendiente para ESE MISMO día (col 5 = Fecha).
-      if (sheet.getLastRow() > 1) {
-        const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, 5).getValues();
-        const fechaInt = fechaAInt(p.fecha);
-        const yaHay = data.some(function (r) {
-          return (r[1] || "").toString() === p.edificio &&
-                 (r[2] || "").toString() === p.depto &&
-                 (r[3] || "").toString() === "Pendiente" &&
-                 fechaAInt((r[4] || "").toString()) === fechaInt;
-        });
-        if (yaHay) return jsonOut({ status: "error", message: "Ese depto ya tiene una limpieza agendada para ese día" });
-      }
+      // pendiente para ESE MISMO día.
+      const yaHay = supaSelect_("solicitudes_deptos",
+        "edificio=eq." + supaEq_(p.edificio) + "&depto=eq." + supaEq_(p.depto) +
+        "&estado=eq.Pendiente&fecha=eq." + supaEq_(p.fecha) + "&select=id&limit=1");
+      if (yaHay.length) return jsonOut({ status: "error", message: "Ese depto ya tiene una limpieza agendada para ese día" });
       const id  = Utilities.getUuid().slice(0, 8);
       const now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");
-      const row = sheet.getLastRow() + 1;
-      sheet.getRange(row, 1, 1, SOLICITUDES_HEADERS.length).setNumberFormat("@")
-        .setValues([[id, p.edificio, p.depto, "Pendiente", p.fecha, desde, hasta,
-                     tareas.join(" | "), (p.nota || "").toString().trim(), now, "", "", "", ""]]);
+      supaInsertRet_("solicitudes_deptos", {
+        app_id: id, edificio: p.edificio, depto: p.depto, estado: "Pendiente", fecha: p.fecha,
+        desde: desde, hasta: hasta, tareas: tareas.join(" | "), nota: (p.nota || "").toString().trim(),
+        creado: now, hecho_por: "", fecha_hecho: "", supervisado_por: "", fecha_supervisado: ""
+      }, false);
       return jsonOut({ status: "ok", id: id });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3723,23 +3813,17 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const sheet = getSolicitudesSheet();
-      const last = sheet.getLastRow();
-      if (last <= 1) return jsonOut({ status: "error", message: "No hay solicitudes" });
-      // cols: ID(1), Edificio(2), ..., Estado(4)
-      const data = sheet.getRange(2, 1, last - 1, 4).getValues();
-      const idx = data.findIndex(function (r) {
-        return (r[0] || "").toString() === p.id && (r[3] || "").toString() === "Pendiente";
-      });
-      if (idx === -1) return jsonOut({ status: "error", message: "No encontrada o ya resuelta" });
+      const rows = supaSelect_("solicitudes_deptos",
+        "app_id=eq." + supaEq_(p.id) + "&estado=eq.Pendiente&select=edificio&limit=1");
+      if (!rows.length) return jsonOut({ status: "error", message: "No encontrada o ya resuelta" });
       // Un cliente solo puede cancelar solicitudes de SUS edificios.
       if (esCli) {
-        const edif = (data[idx][1] || "").toString();
+        const edif = (rows[0].edificio || "").toString();
         if (!edificiosDeCliente(p.admin).some(function (e) { return e.nombre === edif; })) {
           return jsonOut({ status: "error", message: "No autorizado" });
         }
       }
-      sheet.deleteRow(idx + 2);
+      supaDelete_("solicitudes_deptos", "app_id=eq." + supaEq_(p.id));
       return jsonOut({ status: "ok" });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3755,18 +3839,12 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const sheet = getSolicitudesSheet();
-      const last = sheet.getLastRow();
-      if (last <= 1) return jsonOut({ status: "error", message: "No hay solicitudes" });
-      const data = sheet.getRange(2, 1, last - 1, 4).getValues();
-      const idx = data.findIndex(function (r) {
-        return (r[0] || "").toString() === p.id && (r[3] || "").toString() === "Pendiente";
-      });
-      if (idx === -1) return jsonOut({ status: "error", message: "No encontrada o ya resuelta" });
+      const rows = supaSelect_("solicitudes_deptos",
+        "app_id=eq." + supaEq_(p.id) + "&estado=eq.Pendiente&select=id&limit=1");
+      if (!rows.length) return jsonOut({ status: "error", message: "No encontrada o ya resuelta" });
       const now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");
-      sheet.getRange(idx + 2, 4).setNumberFormat("@").setValue("Hecho");
-      sheet.getRange(idx + 2, 11, 1, 2).setNumberFormat("@")
-        .setValues([[quien, now]]);
+      supaUpdate_("solicitudes_deptos", "app_id=eq." + supaEq_(p.id) + "&estado=eq.Pendiente",
+        { estado: "Hecho", hecho_por: quien, fecha_hecho: now });
       return jsonOut({ status: "ok" });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3781,18 +3859,12 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const sheet = getSolicitudesSheet();
-      const last = sheet.getLastRow();
-      if (last <= 1) return jsonOut({ status: "error", message: "No hay solicitudes" });
-      const data = sheet.getRange(2, 1, last - 1, 4).getValues();
-      const idx = data.findIndex(function (r) {
-        return (r[0] || "").toString() === p.id && (r[3] || "").toString() === "Hecho";
-      });
-      if (idx === -1) return jsonOut({ status: "error", message: "No encontrada o no está en estado Hecho" });
+      const rows = supaSelect_("solicitudes_deptos",
+        "app_id=eq." + supaEq_(p.id) + "&estado=eq.Hecho&select=id&limit=1");
+      if (!rows.length) return jsonOut({ status: "error", message: "No encontrada o no está en estado Hecho" });
       const now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");
-      sheet.getRange(idx + 2, 4).setNumberFormat("@").setValue("Supervisado");
-      sheet.getRange(idx + 2, 13, 1, 2).setNumberFormat("@")
-        .setValues([[quien, now]]);
+      supaUpdate_("solicitudes_deptos", "app_id=eq." + supaEq_(p.id) + "&estado=eq.Hecho",
+        { estado: "Supervisado", supervisado_por: quien, fecha_supervisado: now });
       return jsonOut({ status: "ok" });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3812,25 +3884,20 @@ function doGet(e) {
       CLIENTE_EDIFICIOS.forEach(function (e) { codigoPorEdificio[e.nombre] = e.codigo || ""; });
       const out = [];
       const vistos = {};
-      const sheet = getSolicitudesSheet();
-      if (sheet.getLastRow() > 1) {
-        const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, SOLICITUDES_HEADERS.length).getValues();
-        data.forEach(function (r) {
-          const edificio = (r[1] || "").toString();
-          const depto    = (r[2] || "").toString();
-          const estado   = (r[3] || "").toString();
-          if (!(edificio in codigoPorEdificio)) return;
-          if (estado !== "Pendiente" && estado !== "Hecho") return; // Supervisado = terminado
-          if (!isNaN(hoy) && fechaAInt((r[4] || "").toString()) !== hoy) return; // solo el día agendado
-          const key = edificio + "||" + depto;
-          if (vistos[key]) return;
-          vistos[key] = true;
-          // Horario PACTADO de la visita (se exige al fichar entrada y salida).
-          out.push({ nombre: "Depto " + depto + " · " + edificio, dir: edificio,
-                     codigo: codigoPorEdificio[edificio],
-                     desde: (r[5] || "").toString(), hasta: (r[6] || "").toString() });
-        });
-      }
+      supaSelect_("solicitudes_deptos",
+        "estado=in.(Pendiente,Hecho)&select=edificio,depto,estado,fecha,desde,hasta").forEach(function (r) {
+        const edificio = (r.edificio || "").toString();
+        const depto    = (r.depto || "").toString();
+        if (!(edificio in codigoPorEdificio)) return;
+        if (!isNaN(hoy) && fechaAInt((r.fecha || "").toString()) !== hoy) return; // solo el día agendado
+        const key = edificio + "||" + depto;
+        if (vistos[key]) return;
+        vistos[key] = true;
+        // Horario PACTADO de la visita (se exige al fichar entrada y salida).
+        out.push({ nombre: "Depto " + depto + " · " + edificio, dir: edificio,
+                   codigo: codigoPorEdificio[edificio],
+                   desde: (r.desde || "").toString(), hasta: (r.hasta || "").toString() });
+      });
       out.sort(function (a, b) { return a.nombre.localeCompare(b.nombre); });
       return jsonOut({ status: "ok", records: out });
     } catch (err) {
@@ -3854,38 +3921,31 @@ function doGet(e) {
       visibles.forEach(function (e) { scope[e.nombre] = true; });
       const data = {}; // "edificio||depto" -> { cant:{item:n}, sinStock:{item:true}, control:{...}|null }
       const sinStockList = []; // consumibles marcados sin stock (para la lista de compra del admin)
-      const inv = getInventarioSheet();
-      if (inv.getLastRow() > 1) {
-        const rows = inv.getRange(2, 1, inv.getLastRow() - 1, INVENTARIO_HEADERS.length).getValues();
-        rows.forEach(function (r) {
-          const ed = (r[0] || "").toString();
-          if (!scope[ed]) return;
-          const depto = (r[1] || "").toString();
-          const item  = (r[2] || "").toString();
-          const key = ed + "||" + depto;
-          (data[key] = data[key] || { cant: {}, sinStock: {}, control: null });
-          data[key].cant[item] = Number(r[3]) || 0;
-          const sin = (r[4] || "").toString().trim();
-          if (sin) {
-            data[key].sinStock[item] = sin;
-            sinStockList.push({ edificio: ed, depto: depto, item: item, desde: sin });
-          }
-        });
-      }
-      // Último control por depto (hoja append-only: la última fila gana).
-      const ctrl = getControlInvSheet();
-      if (ctrl.getLastRow() > 1) {
-        const rows = ctrl.getRange(2, 1, ctrl.getLastRow() - 1, CONTROL_INV_HEADERS.length).getValues();
-        rows.forEach(function (r) {
-          const ed = (r[1] || "").toString();
-          if (!scope[ed]) return;
-          const key = ed + "||" + (r[2] || "").toString();
-          (data[key] = data[key] || { cant: {}, sinStock: {}, control: null });
-          let detalle = [];
-          try { detalle = JSON.parse(r[6] || "[]") || []; } catch (e) {}
-          data[key].control = { fecha: r[3], hora: r[4], quien: r[5], detalle: detalle, faltantes: r[7] };
-        });
-      }
+      supaSelect_("inventario_deptos", "select=edificio,depto,item,cantidad,sin_stock").forEach(function (r) {
+        const ed = (r.edificio || "").toString();
+        if (!scope[ed]) return;
+        const depto = (r.depto || "").toString();
+        const item  = (r.item || "").toString();
+        const key = ed + "||" + depto;
+        (data[key] = data[key] || { cant: {}, sinStock: {}, control: null });
+        data[key].cant[item] = Number(r.cantidad) || 0;
+        const sin = (r.sin_stock || "").toString().trim();
+        if (sin) {
+          data[key].sinStock[item] = sin;
+          sinStockList.push({ edificio: ed, depto: depto, item: item, desde: sin });
+        }
+      });
+      // Último control por depto (append-only: la última fila, mayor id, gana).
+      supaSelect_("control_inventario",
+        "order=id&select=edificio,depto,fecha,hora,quien,detalle,faltantes").forEach(function (r) {
+        const ed = (r.edificio || "").toString();
+        if (!scope[ed]) return;
+        const key = ed + "||" + (r.depto || "").toString();
+        (data[key] = data[key] || { cant: {}, sinStock: {}, control: null });
+        let detalle = [];
+        try { detalle = JSON.parse(r.detalle || "[]") || []; } catch (e) {}
+        data[key].control = { fecha: r.fecha, hora: r.hora, quien: r.quien, detalle: detalle, faltantes: r.faltantes };
+      });
       // Lista de compra: agrupada por ítem (cuántos deptos lo pidieron).
       sinStockList.sort(function (a, b) {
         return (a.item.localeCompare(b.item)) || (a.depto.localeCompare(b.depto));
@@ -3906,23 +3966,14 @@ function doGet(e) {
       if (!esConsumibleInv(p.item)) return jsonOut({ status: "error", message: "Ese ítem no es un consumible" });
       const sin = (p.sin === true || p.sin === "true" || p.sin === "1");
       const marca = sin ? Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy") : "";
-      const inv = getInventarioSheet();
-      let fila = 0;
-      if (inv.getLastRow() > 1) {
-        const rows = inv.getRange(2, 1, inv.getLastRow() - 1, 3).getValues();
-        for (let i = 0; i < rows.length; i++) {
-          if ((rows[i][0] || "").toString() === p.edificio &&
-              (rows[i][1] || "").toString() === p.depto &&
-              (rows[i][2] || "").toString() === p.item) { fila = i + 2; break; }
-        }
-      }
-      if (!fila) {
-        // Todavía no hay fila para este ítem (sin cantidad declarada): la crea en 0.
-        fila = inv.getLastRow() + 1;
-        inv.getRange(fila, 1, 1, INVENTARIO_HEADERS.length).setNumberFormat("@")
-          .setValues([[p.edificio, p.depto, p.item, "0", marca]]);
+      const filtro = "edificio=eq." + supaEq_(p.edificio) + "&depto=eq." + supaEq_(p.depto) + "&item=eq." + supaEq_(p.item);
+      const existe = supaSelect_("inventario_deptos", filtro + "&select=id&limit=1");
+      if (existe.length) {
+        supaUpdate_("inventario_deptos", filtro, { sin_stock: marca });
       } else {
-        inv.getRange(fila, 5).setNumberFormat("@").setValue(marca);
+        // Todavía no hay fila para este ítem (sin cantidad declarada): la crea en 0.
+        supaInsertRet_("inventario_deptos",
+          { edificio: p.edificio, depto: p.depto, item: p.item, cantidad: "0", sin_stock: marca }, false);
       }
       return jsonOut({ status: "ok" });
     } catch (err) {
@@ -3942,29 +3993,25 @@ function doGet(e) {
       }
       let cant;
       try { cant = JSON.parse(p.cantidades) || {}; } catch (e) { return jsonOut({ status: "error", message: "Cantidades inválidas" }); }
-      const inv = getInventarioSheet();
-      const idx = {}; // item -> fila real (de este depto)
-      if (inv.getLastRow() > 1) {
-        const rows = inv.getRange(2, 1, inv.getLastRow() - 1, INVENTARIO_HEADERS.length).getValues();
-        rows.forEach(function (r, i) {
-          if ((r[0] || "").toString() === p.edificio && (r[1] || "").toString() === p.depto) {
-            idx[(r[2] || "").toString()] = i + 2;
-          }
-        });
-      }
+      const tiene = {}; // ítems que ya tienen fila en este depto
+      supaSelect_("inventario_deptos",
+        "edificio=eq." + supaEq_(p.edificio) + "&depto=eq." + supaEq_(p.depto) + "&select=item")
+        .forEach(function (r) { tiene[(r.item || "").toString()] = true; });
       const nuevas = [];
       INVENTARIO_ITEMS.forEach(function (item) {
         if (!(item in cant)) return;
         let n = parseInt(cant[item], 10);
         if (isNaN(n) || n < 0) n = 0;
         if (n > 9999) n = 9999;
-        if (idx[item]) inv.getRange(idx[item], 4).setNumberFormat("@").setValue(String(n));
-        else nuevas.push([p.edificio, p.depto, item, String(n), ""]);
+        if (tiene[item]) {
+          supaUpdate_("inventario_deptos",
+            "edificio=eq." + supaEq_(p.edificio) + "&depto=eq." + supaEq_(p.depto) + "&item=eq." + supaEq_(item),
+            { cantidad: String(n) });
+        } else {
+          nuevas.push({ edificio: p.edificio, depto: p.depto, item: item, cantidad: String(n), sin_stock: "" });
+        }
       });
-      if (nuevas.length) {
-        const start = inv.getLastRow() + 1;
-        inv.getRange(start, 1, nuevas.length, INVENTARIO_HEADERS.length).setNumberFormat("@").setValues(nuevas);
-      }
+      if (nuevas.length) supaInsertRet_("inventario_deptos", nuevas, false);
       return jsonOut({ status: "ok" });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -3980,15 +4027,9 @@ function doGet(e) {
       let enc;
       try { enc = JSON.parse(p.encontradas) || {}; } catch (e) { return jsonOut({ status: "error", message: "Datos inválidos" }); }
       const decl = {};
-      const inv = getInventarioSheet();
-      if (inv.getLastRow() > 1) {
-        const rows = inv.getRange(2, 1, inv.getLastRow() - 1, INVENTARIO_HEADERS.length).getValues();
-        rows.forEach(function (r) {
-          if ((r[0] || "").toString() === p.edificio && (r[1] || "").toString() === p.depto) {
-            decl[(r[2] || "").toString()] = Number(r[3]) || 0;
-          }
-        });
-      }
+      supaSelect_("inventario_deptos",
+        "edificio=eq." + supaEq_(p.edificio) + "&depto=eq." + supaEq_(p.depto) + "&select=item,cantidad")
+        .forEach(function (r) { decl[(r.item || "").toString()] = Number(r.cantidad) || 0; });
       // El control al limpiar es solo de la DOTACIÓN FIJA (los consumibles se
       // gastan; su faltante se avisa con el botón "sin stock", no acá).
       const detalle = [], faltantes = [];
@@ -3999,15 +4040,14 @@ function doGet(e) {
         detalle.push({ i: item, d: d, e: e });
         if (e < d) faltantes.push(item + " (" + e + "/" + d + ")");
       });
-      const ctrl = getControlInvSheet();
       const id = Utilities.getUuid().slice(0, 8);
       const now = new Date();
       const fecha = Utilities.formatDate(now, Session.getScriptTimeZone(), "dd/MM/yyyy");
       const hora  = Utilities.formatDate(now, Session.getScriptTimeZone(), "HH:mm");
-      const row = ctrl.getLastRow() + 1;
-      ctrl.getRange(row, 1, 1, CONTROL_INV_HEADERS.length).setNumberFormat("@")
-        .setValues([[id, p.edificio, p.depto, fecha, hora, (p.admin || "").toString(),
-                     JSON.stringify(detalle), faltantes.join("; ")]]);
+      supaInsertRet_("control_inventario", {
+        app_id: id, edificio: p.edificio, depto: p.depto, fecha: fecha, hora: hora,
+        quien: (p.admin || "").toString(), detalle: JSON.stringify(detalle), faltantes: faltantes.join("; ")
+      }, false);
       return jsonOut({ status: "ok", faltantes: faltantes });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -4025,12 +4065,9 @@ function doGet(e) {
     }
     try {
       detectarAusencias(p.empleado);
-      const sheet = getAusenciasSheet();
-      if (sheet.getLastRow() <= 1) return jsonOut({ status: "ok", records: [] });
-      const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, AUSENCIAS_HEADERS.length).getValues();
-      const records = data
-        .filter(r => (r[1] || "").toString() === p.empleado)
-        .map(r => ({ id: r[0], fecha: r[2], servicio: r[3], motivo: r[4], clasificacion: r[5] }))
+      const records = supaSelect_("ausencias",
+        "empleado=eq." + supaEq_(p.empleado) + "&order=id&select=app_id,fecha,servicio,motivo,clasificacion")
+        .map(r => ({ id: r.app_id, fecha: r.fecha, servicio: r.servicio, motivo: r.motivo, clasificacion: r.clasificacion }))
         .reverse();
       return jsonOut({ status: "ok", records });
     } catch (err) {
@@ -4044,13 +4081,11 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const sheet = getAusenciasSheet();
-      const last = sheet.getLastRow();
-      if (last <= 1) return jsonOut({ status: "error", message: "Falta no encontrada" });
-      const data = sheet.getRange(2, 1, last - 1, AUSENCIAS_HEADERS.length).getValues();
-      const idx = data.findIndex(r => (r[0] || "").toString() === p.id && (r[1] || "").toString() === p.empleado);
-      if (idx === -1) return jsonOut({ status: "error", message: "Falta no encontrada" });
-      sheet.getRange(idx + 2, 5).setNumberFormat("@").setValue((p.motivo || "").toString());
+      const existe = supaSelect_("ausencias",
+        "app_id=eq." + supaEq_(p.id) + "&empleado=eq." + supaEq_(p.empleado) + "&select=id&limit=1");
+      if (!existe.length) return jsonOut({ status: "error", message: "Falta no encontrada" });
+      supaUpdate_("ausencias", "app_id=eq." + supaEq_(p.id) + "&empleado=eq." + supaEq_(p.empleado),
+        { motivo: (p.motivo || "").toString() });
       return jsonOut({ status: "ok" });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -4064,12 +4099,10 @@ function doGet(e) {
     }
     try {
       EMPLEADOS.forEach(e => detectarAusencias(e));
-      const sheet = getAusenciasSheet();
-      if (sheet.getLastRow() <= 1) return jsonOut({ status: "ok", records: [] });
-      const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, AUSENCIAS_HEADERS.length).getValues();
-      const records = data.map(r => ({
-        id: r[0], empleado: r[1], fecha: r[2], servicio: r[3], motivo: r[4], clasificacion: r[5]
-      })).reverse();
+      const records = supaSelect_("ausencias",
+        "order=id&select=app_id,empleado,fecha,servicio,motivo,clasificacion")
+        .map(r => ({ id: r.app_id, empleado: r.empleado, fecha: r.fecha, servicio: r.servicio, motivo: r.motivo, clasificacion: r.clasificacion }))
+        .reverse();
       return jsonOut({ status: "ok", records });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -4085,15 +4118,12 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "Clasificación inválida" });
     }
     try {
-      const sheet = getAusenciasSheet();
-      const last = sheet.getLastRow();
-      if (last <= 1) return jsonOut({ status: "error", message: "Falta no encontrada" });
-      const ids = sheet.getRange(2, 1, last - 1, 1).getValues().flat();
-      const idx = ids.findIndex(v => (v || "").toString() === p.id);
-      if (idx === -1) return jsonOut({ status: "error", message: "Falta no encontrada" });
-      sheet.getRange(idx + 2, 6).setValue(p.clasificacion);
-      sheet.getRange(idx + 2, 8).setNumberFormat("@")
-        .setValue(Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm"));
+      const existe = supaSelect_("ausencias", "app_id=eq." + supaEq_(p.id) + "&select=id&limit=1");
+      if (!existe.length) return jsonOut({ status: "error", message: "Falta no encontrada" });
+      supaUpdate_("ausencias", "app_id=eq." + supaEq_(p.id), {
+        clasificacion: p.clasificacion,
+        clasificada: Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm")
+      });
       return jsonOut({ status: "ok" });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -4106,13 +4136,9 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "No autorizado" });
     }
     try {
-      const sheet = getAusenciasSheet();
-      const last = sheet.getLastRow();
-      if (last <= 1) return jsonOut({ status: "error", message: "Falta no encontrada" });
-      const ids = sheet.getRange(2, 1, last - 1, 1).getValues().flat();
-      const idx = ids.findIndex(v => (v || "").toString() === p.id);
-      if (idx === -1) return jsonOut({ status: "error", message: "Falta no encontrada" });
-      sheet.deleteRow(idx + 2);
+      const existe = supaSelect_("ausencias", "app_id=eq." + supaEq_(p.id) + "&select=id&limit=1");
+      if (!existe.length) return jsonOut({ status: "error", message: "Falta no encontrada" });
+      supaDelete_("ausencias", "app_id=eq." + supaEq_(p.id));
       return jsonOut({ status: "ok" });
     } catch (err) {
       return jsonOut({ status: "error", message: err.toString() });
@@ -4131,12 +4157,11 @@ function doGet(e) {
         EMPLEADOS.forEach(e => detectarTiempoExtra(e));
         CacheService.getScriptCache().put("te:backfill", "1", 300);
       }
-      const sheet = getTiempoExtraSheet();
-      if (sheet.getLastRow() <= 1) return jsonOut({ status: "ok", records: [] });
-      const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, TIEMPO_EXTRA_HEADERS.length).getValues();
+      const data = supaSelect_("tiempo_extra",
+        "order=id&select=app_id,empleado,fecha,servicio,entrada,salida,minutos,estado");
       const records = data.map(r => ({
-        id: r[0], empleado: r[1], fecha: fmtCell(r[2]), servicio: r[3],
-        entrada: fmtCell(r[4]), salida: fmtCell(r[5]), minutos: Number(r[6]) || 0, estado: r[7]
+        id: r.app_id, empleado: r.empleado, fecha: r.fecha, servicio: r.servicio,
+        entrada: r.entrada, salida: r.salida, minutos: Number(r.minutos) || 0, estado: r.estado
       })).reverse();
       return jsonOut({ status: "ok", records });
     } catch (err) {
@@ -4153,15 +4178,12 @@ function doGet(e) {
       return jsonOut({ status: "error", message: "Estado inválido" });
     }
     try {
-      const sheet = getTiempoExtraSheet();
-      const last = sheet.getLastRow();
-      if (last <= 1) return jsonOut({ status: "error", message: "Registro no encontrado" });
-      const ids = sheet.getRange(2, 1, last - 1, 1).getValues().flat();
-      const idx = ids.findIndex(v => (v || "").toString() === p.id);
-      if (idx === -1) return jsonOut({ status: "error", message: "Registro no encontrado" });
-      sheet.getRange(idx + 2, 8).setValue(p.estado);
-      sheet.getRange(idx + 2, 10).setNumberFormat("@")
-        .setValue(Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm"));
+      const existe = supaSelect_("tiempo_extra", "app_id=eq." + supaEq_(p.id) + "&select=id&limit=1");
+      if (!existe.length) return jsonOut({ status: "error", message: "Registro no encontrado" });
+      supaUpdate_("tiempo_extra", "app_id=eq." + supaEq_(p.id), {
+        estado: p.estado,
+        resuelto: Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm")
+      });
       invalidarReportes(); // el tiempo extra aprobado entra/sale de novedades
       return jsonOut({ status: "ok" });
     } catch (err) {
@@ -4195,15 +4217,9 @@ function doGet(e) {
         ? `https://www.google.com/maps?q=${lat},${lon}`
         : "No disponible";
 
-      const ss = SpreadsheetApp.getActiveSpreadsheet();
-
-      // El empleado ya está validado (checkAuth), así que la hoja solo se
-      // crea para empleados reales (no se puede inyectar un nombre
-      // arbitrario para generar hojas nuevas).
-      let sheet = ss.getSheetByName(empleado);
-
       // ---- Validaciones de la fichada (antes de escribir nada) ----
-      const ultima     = sheet ? ultimaFichadaServicio(sheet, servicio) : null;
+      // Lee de la base NUEVA (el empleado ya está validado por checkAuth).
+      const ultima     = ultimaFichadaServicio(empleado, servicio);
       const ultimoTipo = ultima ? ultima.tipo : null;
 
       // Alta del servicio: no se puede fichar antes de la fecha en que arranca
@@ -4234,7 +4250,7 @@ function doGet(e) {
       // "libres" ("Horas Extras" y "Suplencias") quedan EXENTOS: un empleado
       // puede fichar varios de esos el mismo día, cada uno con su entrada/salida.
       if (tipo === "Entrada" && SERVICIOS_LIBRES.indexOf(servicio) === -1 &&
-          sheet && yaHayEntradaHoy(sheet, servicio, fecha)) {
+          yaHayEntradaHoy(empleado, servicio, fecha)) {
         return jsonOut({ status: "error",
           message: `Ya fichaste "${servicio}" hoy. Solo se puede una vez por día.` });
       }
@@ -4260,62 +4276,17 @@ function doGet(e) {
         return jsonOut({ status: "error", message: "Falta el motivo (fichada fuera del horario pactado)." });
       }
 
-      if (!sheet) {
-        sheet = ss.insertSheet(empleado);
-        const headerRange = sheet.getRange(1, 1, 1, HEADERS.length);
-        sheet.appendRow(HEADERS);
-        headerRange.setBackground("#4f46e5");
-        headerRange.setFontColor("white");
-        headerRange.setFontWeight("bold");
-        headerRange.setFontSize(11);
-        sheet.setFrozenRows(1);
-        sheet.setColumnWidth(1, 100);
-        sheet.setColumnWidth(2, 130);
-        sheet.setColumnWidth(3, 260);
-        sheet.setColumnWidth(4, 80);
-        sheet.setColumnWidth(5, 100);
-        sheet.setColumnWidth(8, 200);
-        sheet.setColumnWidth(10, 120);
-        sheet.setColumnWidth(11, 240);
-      }
-
-      const lastRow = sheet.getLastRow() + 1;
-      // Formato de texto en fecha/hora para que Sheets no las autoconvierta
-      // a su tipo Date interno (rompía la visualización del historial).
-      sheet.getRange(lastRow, 1).setNumberFormat("@").setValue(fecha);
-      sheet.getRange(lastRow, 2).setValue(servicio);
-      sheet.getRange(lastRow, 3).setValue(direccion);
-      sheet.getRange(lastRow, 4).setValue(tipo);
-      sheet.getRange(lastRow, 5).setNumberFormat("@").setValue(hora);
-      sheet.getRange(lastRow, 6).setValue(lat || "No disponible");
-      sheet.getRange(lastRow, 7).setValue(lon || "No disponible");
-
-      if (lat && lon) {
-        sheet.getRange(lastRow, 8).setFormula(
-          `=HYPERLINK("${linkGPS}","Ver en mapa")`
-        );
-      } else {
-        sheet.getRange(lastRow, 8).setValue("No disponible");
-      }
-
-      sheet.getRange(lastRow, 9).setValue(precision || "No disponible");
-
-      // Estado de puntualidad: lo calcula el cliente contra el horario del
-      // servicio ("A tiempo" / "Tarde N min" / vacío si no aplica). Se
-      // resalta en ámbar/negrita cuando fue tarde. El motivo de la tardanza
-      // (obligatorio si fue tarde) va en la columna 11.
-      const estadoCell = sheet.getRange(lastRow, 10).setValue(estado);
-      sheet.getRange(lastRow, 11).setNumberFormat("@").setValue(motivo);
-      if (/^(Tarde|Salida anticipada|Salida tardía)/.test(estado)) {
-        estadoCell.setFontColor("#b45309").setFontWeight("bold");
-      }
-
-      const rowRange = sheet.getRange(lastRow, 1, 1, HEADERS.length);
-      if (tipo === "Entrada") {
-        rowRange.setBackground("#f0fdf4");
-      } else if (tipo === "Salida") {
-        rowRange.setBackground("#fef2f2");
-      }
+      // Guarda la fichada en la base NUEVA (tabla fichadas). El "estado" de
+      // puntualidad lo calcula el cliente ("A tiempo"/"Tarde N min"/...); el motivo
+      // (obligatorio si fue tarde/fuera de hora) va en motivo_tardanza.
+      supaInsertRet_("fichadas", {
+        empleado: empleado, fecha: fecha, servicio: servicio, direccion: direccion,
+        tipo: tipo, hora: hora,
+        latitud: (lat || "No disponible"), longitud: (lon || "No disponible"),
+        link_gps: (lat && lon) ? linkGPS : "No disponible",
+        precision_m: (precision || "No disponible"),
+        estado: estado, motivo_tardanza: motivo
+      }, false);
 
       // ---- Tiempo extra: al cerrar la salida de un servicio regular, si la
       // permanencia real (salida − entrada) superó la duración asignada del
