@@ -1868,21 +1868,20 @@ Deno.serve(async (req) => {
     // ---- DEPTOS: marcar hecha ----
     // Punto 2 (separar roles): el SUPERVISOR (Alejandro) NO puede marcar "Hecho"
     // (su rol es solo certificar). Lo marcan el empleado de deptos NO-supervisor
-    // (Mili Jelvez), el admin o la clienta — así quien certifica valida trabajo
-    // que marcó OTRO. Punto 3 (traba por fecha): el worker no puede marcar hecha
-    // una limpieza agendada para una fecha FUTURA; la acepta admin o clienta.
+    // (Mili Jelvez) o el admin — así quien certifica valida trabajo que marcó OTRO.
+    // Punto 3 (traba por fecha): el worker no puede marcar hecha una limpieza
+    // agendada para una fecha FUTURA; solo el admin puede adelantarla.
     if (p.action === "marcarLimpiezaHecha" && p.id) {
       const esAdm = await checkAdmin(p.admin, p.hash);
-      const esCli = !esAdm && await checkCliente(p.admin, p.hash);
-      const esWorker = !esAdm && !esCli &&
+      const esWorker = !esAdm &&
         (await checkAuth(p.empleado, p.hash)) && esDeptoPersona(p.empleado) && !esSupervisor(p.empleado);
-      if (!esAdm && !esCli && !esWorker) return jsonOut({ status: "error", message: "No autorizado" });
+      if (!esAdm && !esWorker) return jsonOut({ status: "error", message: "No autorizado" });
       const quien = (esWorker ? p.empleado : p.admin || "").toString();
       const rows = await supaSelect("solicitudes_deptos", `app_id=eq.${eq(p.id)}&estado=eq.Pendiente&select=id,fecha&limit=1`);
       if (!rows.length) return jsonOut({ status: "error", message: "No encontrada o ya resuelta" });
       const fAgendada = (rows[0].fecha || "").toString();
       if (esWorker && fechaAInt(fAgendada) > fechaAInt(fechaHoy())) {
-        return jsonOut({ status: "error", message: `Esta limpieza está agendada para el ${fAgendada}: no se puede marcar como hecha antes de esa fecha. Si hay que adelantarla, la tiene que aceptar el administrador o la clienta.` });
+        return jsonOut({ status: "error", message: `Esta limpieza está agendada para el ${fAgendada}: no se puede marcar como hecha antes de esa fecha. Si hay que adelantarla, la tiene que marcar el administrador.` });
       }
       await supaUpdate("solicitudes_deptos", `app_id=eq.${eq(p.id)}&estado=eq.Pendiente`, { estado: "Hecho", hecho_por: quien, fecha_hecho: fechaHoraHoy() });
       return jsonOut({ status: "ok" });

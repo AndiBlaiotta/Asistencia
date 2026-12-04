@@ -6063,19 +6063,19 @@
   function renderClienteDeptos() {
     const cont = document.getElementById(clienteCtx.deptos);
     // Capacidades por modo (2026-12-04, pedido de Andi):
-    // - "Hecho": lo ponen el empleado de deptos NO-supervisor (Mili), el admin y la
-    //   clienta. El SUPERVISOR (Alejandro) NO (su rol es solo certificar) — además
-    //   el tab de deptos de empleado ya está oculto para supervisores.
+    // - "Hecho": lo ponen el empleado de deptos NO-supervisor (Mili) y el admin. El
+    //   SUPERVISOR (Alejandro) NO (su rol es solo certificar) — además el tab de
+    //   deptos de empleado ya está oculto para supervisores. La CLIENTA tampoco.
     // - "Supervisado" (certificar): solo admin y supervisor, y exige "Hecho" primero.
     // - Solicitar/cancelar/inventario: admin y cliente.
     // - "Deshacer" (revertir un estado por error): solo admin.
-    const puedeHecho      = clienteCtx.modo === "admin" || clienteCtx.modo === "cliente" || clienteCtx.modo === "empleadoDeptos";
+    const puedeHecho      = clienteCtx.modo === "admin" || clienteCtx.modo === "empleadoDeptos";
     const puedeSupervisar = clienteCtx.modo === "admin" || clienteCtx.modo === "supervisor";
     const puedeGestion    = clienteCtx.modo === "admin" || clienteCtx.modo === "cliente";
     const puedeDeshacer   = clienteCtx.modo === "admin";
     // El worker (empleado de deptos) no puede marcar hecha una limpieza agendada a
-    // futuro; admin y clienta sí (la "aceptan"). Se evalúa por fecha agendada.
-    const bypassFecha     = clienteCtx.modo === "admin" || clienteCtx.modo === "cliente";
+    // futuro; SOLO el admin puede adelantarla. Se evalúa por fecha agendada.
+    const bypassFecha     = clienteCtx.modo === "admin";
     const eds = (clienteData && clienteData.edificios) || [];
     if (!eds.length) { cont.innerHTML = `<div class="hist-empty">Sin edificios configurados.</div>`; return; }
     const todasHechas = (clienteData && clienteData.hechas) || [];
