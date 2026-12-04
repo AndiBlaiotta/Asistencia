@@ -4719,10 +4719,15 @@
       ? `<button class="btn-mini btn-recibido" onclick="resolverTE('${r.id}','Aprobada')">✅ Aprobar</button>`
       : `<button class="btn-mini btn-recibido" onclick="resolverTE('${r.id}','Aprobada')">✅ Aprobar</button>
          <button class="btn-mini btn-anular" onclick="resolverTE('${r.id}','Anulada')">🗑️ Anular</button>`;
+    // Registro DIARIO (servicio "Día", sin entrada/salida) vs. registro viejo por turno.
+    const linea2 = (r.entrada && r.salida)
+      ? `${hora24(r.entrada)} → ${hora24(r.salida)} · <b>+${fmtMinutos(r.minutos)}</b> extra`
+      : `<b>+${fmtMinutos(r.minutos)}</b> de tiempo extra en el día (horas reales sobre la cuota)`;
+    const linea1 = `${fechaConDia(r.fecha)}${r.servicio && r.servicio !== "Día" ? " · " + r.servicio : ""}`;
     return `<div class="mat-item" style="flex-direction:column;align-items:stretch;">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-        <div><div class="mat-nombre">${fechaConDia(r.fecha)} · ${r.servicio}</div>
-             <div class="mat-fecha">${hora24(r.entrada)} → ${hora24(r.salida)} · <b>+${fmtMinutos(r.minutos)}</b> extra</div></div>
+        <div><div class="mat-nombre">${linea1}</div>
+             <div class="mat-fecha">${linea2}</div></div>
         ${teBadge(r.estado)}
       </div>
       <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">${acciones}</div>

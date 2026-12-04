@@ -136,7 +136,7 @@ const servicioPausado = (empleado: string, servicio: string) =>
   SERVICIOS_PAUSADOS[empleado + "|" + servicio] === true;
 
 const TIEMPO_EXTRA_MIN = 30;
-const TIEMPO_EXTRA_DESDE = "01/09/2026";
+const TIEMPO_EXTRA_DESDE = "01/11/2026";
 const TIEMPO_EXTRA_VISIBLE_EMPLEADO = true;
 
 const SUPERVISION_ITEMS = [
@@ -825,7 +825,7 @@ async function detectarAusencias(empleado: string) {
 
 // ---- Horas / novedades ----
 const horasContratoSemanal = (empleado: string) =>
-  (empleado === "Milagros Acuña" || empleado === "Milagros Jelvez") ? 24 : 44;
+  (empleado === "Milagros Jelvez") ? 24 : 44;  // Milagros Acuña pasó a jornada completa (2026-12-05)
 // Cuota de horas CONTRATADAS por día (en minutos), según el día de la semana
 // (0=Dom … 6=Sáb). Jornada completa (44): 8 hs L-V + 4 hs sábado. Reducida (24):
 // 4 hs L-V + 4 hs sábado. Domingo: 0 (no contratado → lo trabajado cuenta extra).
@@ -913,15 +913,11 @@ async function horasExtraDe(empleado: string) {
     const real = realMin[fi] || 0;
     const o = bucket(info.mes);
     o.trabajadas += real / 60;
-    if (info.dow !== 0) {
-      const q = cuotaDiariaMin(empleado, info.dow);
-      if (real - q > EXTRA_DIARIO_MIN) o.overtime += (real - q) / 60;
-    } else {
-      o.domingo += real / 60;
-      if (real > 0) o.domingoDias += 1;
-    }
+    if (info.dow === 0) { o.domingo += real / 60; if (real > 0) o.domingoDias += 1; }
     if (esFeriado(fi) && real > 0) { o.feriado += real / 60; o.feriadoDias += 1; }
   });
+  // Horas extra del mes = las APROBADAS (mismo criterio que la planilla de novedades).
+  (await tiempoExtraAprobadoDe(empleado)).forEach((t) => { bucket(t.mes).overtime += t.minutos / 60; });
   Object.keys(tardMes).forEach((m) => { bucket(m).tardanzas += tardMes[m]; });
   const r1 = (x: number) => Math.round(x * 10) / 10;
   return Object.keys(mes).sort().reverse().map((m) => ({
@@ -959,17 +955,18 @@ async function novedadesDe(empleado: string) {
   if (!data.length) return { dias: [] };
   const { fiInfo, entradaSet, realMin } = paresRealesPorDia(data, 0);
   const dias: any[] = [];
-  // (3) Horas extra en L-V/sáb y (4) Domingo trabajado, por día.
+  // (4) Domingo trabajado (en vivo).
   Object.keys(fiInfo).forEach((fiStr) => {
     const fi = Number(fiStr);
     const info = fiInfo[fi];
-    const real = realMin[fi] || 0;
-    if (info.dow === 0) {
-      if (real > 0) dias.push({ mes: info.mes, fecha: info.fecha, fi, tipo: "Domingo", trabajado: true, minutos: real });
-    } else {
-      const q = cuotaDiariaMin(empleado, info.dow);
-      if (real - q > EXTRA_DIARIO_MIN) dias.push({ mes: info.mes, fecha: info.fecha, fi, tipo: "Horas extra", minutos: real - q });
+    if (info.dow === 0 && (realMin[fi] || 0) > 0) {
+      dias.push({ mes: info.mes, fecha: info.fecha, fi, tipo: "Domingo", trabajado: true, minutos: realMin[fi] || 0 });
     }
+  });
+  // (3) Horas extra: SOLO las APROBADAS por el admin (el extra diario se detecta como
+  // "Pendiente" en "Tiempo extra para aprobar"; recién aprobado entra acá).
+  (await tiempoExtraAprobadoDe(empleado)).forEach((t) => {
+    dias.push({ mes: t.mes, fecha: t.fecha, fi: t.fi, tipo: "Horas extra", minutos: t.minutos });
   });
   // (1)(2) Feriados por DÍA: hizo TODOS sus servicios agendados = trabajado; quedó
   // alguno sin hacer (autorizado o no) = no trabajado. Solo si tenía agenda ese día.
@@ -996,61 +993,45 @@ async function novedadesDe(empleado: string) {
 }
 
 // ---- Tiempo extra por fichada ----
-async function registrarTiempoExtra(empleado: string, fecha: string, servicio: string, horaEntrada: string, horaSalida: string, minutos: number): Promise<number> {
-  if (isNaN(minutos) || minutos < TIEMPO_EXTRA_MIN) return 0;
-  const fi = fechaAInt(fecha), desde = fechaAInt(TIEMPO_EXTRA_DESDE);
-  if (!isNaN(fi) && !isNaN(desde) && fi < desde) return 0;
-  if (diaDeSemana(fecha) === 0 || esFeriado(fi)) return 0;
-  const dup = await supaSelect("tiempo_extra",
-    `empleado=eq.${eq(empleado)}&fecha=eq.${eq(fecha)}&servicio=eq.${eq(servicio)}&estado=neq.Anulada&select=id&limit=1`);
-  if (dup.length) return 0;
-  await supaInsert("tiempo_extra", {
-    app_id: uuid8(), empleado, fecha, servicio, entrada: horaEntrada, salida: horaSalida,
-    minutos: String(minutos), estado: "Pendiente", detectada: fechaHoraHoy(), resuelto: "",
-  });
-  return minutos;
-}
+// Detecta el TIEMPO EXTRA DIARIO (desde TIEMPO_EXTRA_DESDE = 01/11/2026): por cada
+// día COMPLETO (anterior a hoy, no domingo) en que las horas REALES del día superan
+// la cuota diaria por MÁS de 1 h, crea un registro "Pendiente" en `tiempo_extra`
+// para que el admin lo apruebe (recién aprobado entra a la planilla de novedades).
+// Idempotente: un registro por empleado+fecha; no re-crea los ya resueltos.
 async function detectarTiempoExtra(empleado: string) {
-  const servHor = HORARIOS[empleado];
-  if (!servHor) return;
   const data = await fichasVals_(empleado);
   if (!data.length) return;
   const desde = fechaAInt(TIEMPO_EXTRA_DESDE);
-  const grp: Record<string, any> = {};
-  data.forEach((row) => {
-    const fechaStr = fmtCell(row[0]);
+  const hoyInt = (() => { const d = new Date(); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); })();
+  const { fiInfo, realMin } = paresRealesPorDia(data, isNaN(desde) ? 0 : desde);
+  const existentes: Record<string, boolean> = {};
+  (await supaSelect("tiempo_extra", `empleado=eq.${eq(empleado)}&select=fecha`)).forEach((r) => { existentes[(r.fecha || "").toString()] = true; });
+  const now = fechaHoraHoy();
+  const nuevas: any[] = [];
+  Object.keys(fiInfo).forEach((fiStr) => {
+    const fi = Number(fiStr);
+    const info = fiInfo[fi];
+    if (fi >= hoyInt || info.dow === 0) return;        // solo días completos; domingo no es extra
+    const ex = (realMin[fi] || 0) - cuotaDiariaMin(empleado, info.dow);
+    if (ex <= EXTRA_DIARIO_MIN) return;                // solo si supera 1 h
+    if (existentes[info.fecha]) return;                // ya hay un registro de ese día
+    nuevas.push({ app_id: uuid8(), empleado, fecha: info.fecha, servicio: "Día", entrada: "", salida: "",
+      minutos: String(ex), estado: "Pendiente", detectada: now, resuelto: "" });
+  });
+  if (nuevas.length) await supaInsert("tiempo_extra", nuevas);
+}
+// Tiempo extra APROBADO de un empleado (desde TIEMPO_EXTRA_DESDE), para la planilla
+// de novedades y el total mensual. [{ mes, fecha, fi, minutos }].
+async function tiempoExtraAprobadoDe(empleado: string) {
+  const desde = fechaAInt(TIEMPO_EXTRA_DESDE);
+  const out: any[] = [];
+  (await supaSelect("tiempo_extra", `empleado=eq.${eq(empleado)}&estado=eq.Aprobada&select=fecha,minutos`)).forEach((r) => {
+    const fechaStr = (r.fecha || "").toString();
     const fi = fechaAInt(fechaStr);
     if (isNaN(fi) || (!isNaN(desde) && fi < desde)) return;
-    const servicio = (row[1] || "").toString();
-    if (!servHor[servicio]) return;
-    const dow = diaDeSemana(fechaStr);
-    if (!servHor[servicio][dow]) return;
-    const hm = horaAMin(fmtCell(row[4]));
-    if (isNaN(hm)) return;
-    const key = servicio + "|" + fi;
-    const g = grp[key] || (grp[key] = { fecha: fechaStr, servicio, dow, ent: [], sal: [] });
-    ((row[3] || "").toString() === "Entrada" ? g.ent : g.sal).push({ hm, hora: fmtCell(row[4]) });
+    out.push({ mes: mesDeFechaStr(fechaStr), fecha: fechaStr, fi, minutos: Number(r.minutos) || 0 });
   });
-  for (const k of Object.keys(grp)) {
-    const g = grp[k];
-    if (!g.ent.length || !g.sal.length) continue;
-    g.ent.sort((a: any, b: any) => a.hm - b.hm);
-    g.sal.sort((a: any, b: any) => a.hm - b.hm);
-    const ent = g.ent[0], sal = g.sal[g.sal.length - 1];
-    const rango = servHor[g.servicio][g.dow];
-    const durProg = horaAMin(rango[1]) - horaAMin(rango[0]);
-    if (isNaN(durProg) || durProg <= 0) continue;
-    await registrarTiempoExtra(empleado, g.fecha, g.servicio, ent.hora, sal.hora, (sal.hm - ent.hm) - durProg);
-  }
-}
-async function tiempoExtraAprobadoDe(empleado: string) {
-  const out: any[] = [];
-  (await supaSelect("tiempo_extra", `empleado=eq.${eq(empleado)}&estado=eq.Aprobada&select=fecha,servicio,minutos`)).forEach((r) => {
-    const fechaStr = (r.fecha || "").toString();
-    if (!fechaADate(fechaStr)) return;
-    out.push({ mes: mesDeFechaStr(fechaStr), fecha: fechaStr, fi: fechaAInt(fechaStr), servicio: (r.servicio || "").toString(), minutos: Number(r.minutos) || 0 });
-  });
-  out.sort((a, b) => (a.fi || 0) - (b.fi || 0));
+  out.sort((a, b) => a.fi - b.fi);
   return out;
 }
 function serviciosConocidos(): Record<string, boolean> {
@@ -2019,8 +2000,11 @@ Deno.serve(async (req) => {
         await Promise.all(EMPLEADOS.map((e) => detectarTiempoExtra(e)));
         memPut("te:backfill", "1", 300);
       }
+      const desdeTE = fechaAInt(TIEMPO_EXTRA_DESDE);
       const data = await supaSelect("tiempo_extra", "order=id&select=app_id,empleado,fecha,servicio,entrada,salida,minutos,estado");
-      const records = data.map((r) => ({ id: r.app_id, empleado: r.empleado, fecha: r.fecha, servicio: r.servicio, entrada: r.entrada, salida: r.salida, minutos: Number(r.minutos) || 0, estado: r.estado })).reverse();
+      const records = data
+        .filter((r) => { const fi = fechaAInt((r.fecha || "").toString()); return isNaN(desdeTE) || (!isNaN(fi) && fi >= desdeTE); })
+        .map((r) => ({ id: r.app_id, empleado: r.empleado, fecha: r.fecha, servicio: r.servicio, entrada: r.entrada, salida: r.salida, minutos: Number(r.minutos) || 0, estado: r.estado })).reverse();
       return jsonOut({ status: "ok", records });
     }
 
@@ -2084,19 +2068,10 @@ Deno.serve(async (req) => {
         precision_m: (precision || "No disponible"), estado, motivo_tardanza: motivo,
       });
 
-      let extraMin = 0;
-      if (tipo === "Salida") {
-        const rango = ((HORARIOS[empHor] || {})[servicio] || {})[diaDeSemana(fecha)];
-        if (rango && entradaMin != null && !isNaN(entradaMin)) {
-          const salidaMin = horaAMin(hora);
-          const durProg = horaAMin(rango[1]) - horaAMin(rango[0]);
-          if (!isNaN(salidaMin) && !isNaN(durProg) && durProg > 0) {
-            extraMin = await registrarTiempoExtra(empleado, fecha, servicio, ultima!.hora, hora, (salidaMin - entradaMin) - durProg);
-          }
-        }
-      }
+      // El tiempo extra ya NO se calcula por fichada: es diario (horas reales del día
+      // − cuota) y lo detecta detectarTiempoExtra como "Pendiente" para aprobar.
       invalidarReportes();
-      return jsonOut({ status: "ok", extra: TIEMPO_EXTRA_VISIBLE_EMPLEADO ? extraMin : 0 });
+      return jsonOut({ status: "ok", extra: 0 });
     }
 
     return jsonOut({ status: "ok", message: "Mozo nuevo (Supabase) activo ✅" });
