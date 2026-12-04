@@ -852,104 +852,72 @@ function horasAsignadasDe(empleado: string) {
   servicios.sort((a, b) => a.nombre.localeCompare(b.nombre));
   return { total: Math.round(total / 60 * 10) / 10, servicios };
 }
-function lunesDeSemana(date: Date): Date {
-  const d = new Date(date.getTime());
-  const off = (d.getDay() + 6) % 7;
-  d.setDate(d.getDate() - off);
-  d.setHours(0, 0, 0, 0);
-  return d;
+// Horas REALES por día (lo fichado entrada→salida, por servicio, sumado). Base del
+// cálculo diario de horas extra y de las novedades. `minInt` = yyyymmdd mínimo (0 = todo).
+// Devuelve: fiInfo[fi] = {mes, dow, fecha}, entradaSet["serv|fi"], realMin[fi] (minutos).
+function paresRealesPorDia(data: string[][], minInt: number) {
+  const pares: Record<string, { ent: number[]; sal: number[] }> = {};
+  const fiInfo: Record<number, { mes: string; dow: number; fecha: string }> = {};
+  const entradaSet: Record<string, boolean> = {};
+  data.forEach((row) => {
+    const fechaStr = fmtCell(row[0]);
+    const fi = fechaAInt(fechaStr);
+    if (isNaN(fi) || (minInt && fi < minInt)) return;
+    const dObj = fechaADate(fechaStr);
+    if (!dObj) return;
+    const servicio = (row[1] || "").toString();
+    const tipo = (row[3] || "").toString();
+    fiInfo[fi] = { mes: mesDeFechaStr(fechaStr), dow: dObj.getDay(), fecha: fechaStr };
+    if (tipo === "Entrada") entradaSet[servicio + "|" + fi] = true;
+    const hm = horaAMin(fmtCell(row[4]));
+    if (isNaN(hm)) return;
+    const k = servicio + "|" + fi;
+    const e = pares[k] || (pares[k] = { ent: [], sal: [] });
+    (tipo === "Entrada" ? e.ent : e.sal).push(hm);
+  });
+  const realMin: Record<number, number> = {};
+  Object.keys(pares).forEach((k) => {
+    const fi = Number(k.split("|")[1]);
+    emparejarFichadas(pares[k].ent, pares[k].sal).forEach((ev) => { if (ev.minutos > 0) realMin[fi] = (realMin[fi] || 0) + ev.minutos; });
+  });
+  return { fiInfo, entradaSet, realMin };
 }
 async function horasExtraDe(empleado: string) {
-  // Modelo DIARIO (2026-12-05, pedido de Andi; reemplaza el excedente semanal):
-  // cada día cuenta como extra lo que los trabajos FUERA de agenda (libres: final
-  // de obra, horas extra, suplencias, deptos) empujan por encima de la cuota diaria
-  // = contrato / 6. La agenda regular NO genera extra por sí sola (aunque ese día
-  // su horario supere la cuota). El extra = min(horas libres, (regular+libres) −
-  // cuota diaria), acotado a 0. Se totaliza por mes. Domingo/feriado trabajados NO
-  // son extra aparte: sus horas entran al total del día como cualquier otro; solo
-  // se cuentan (horas y cantidad de días) para destacarlos.
-  const servHor = HORARIOS[empleado] || {};
+  // Modelo DIARIO (2026-12-05): el extra de cada día = horas REALES trabajadas
+  // (entrada→salida, sumando todos los servicios) − cuota contratada del día (8 L-V
+  // / 4 sáb). Domingo (cuota 0) NO cuenta como extra acá: se destaca aparte. Como
+  // usa las horas reales, un turno estirado (ej. cubrir a otro 9h en vez de 8)
+  // genera extra aunque sea un servicio regular. Se totaliza por mes. Mira ~120 días.
   const data = await fichasVals_(empleado);
   if (!data.length) return [];
   const hoy = fechaADate(fechaHoy())!; hoy.setHours(0, 0, 0, 0);
   const desde = new Date(hoy.getTime() - 120 * 86400000);
   const minInt = desde.getFullYear() * 10000 + (desde.getMonth() + 1) * 100 + desde.getDate();
-  const dayReg: Record<number, number> = {};        // fi -> min de agenda regular (programada, con Entrada)
-  const dayLibrePares: Record<string, { ent: number[]; sal: number[] }> = {}; // "serv|fi" -> libres reales
-  const dayMes: Record<number, string> = {};        // fi -> "yyyy-MM"
-  const dayDow: Record<number, number> = {};        // fi -> día de semana (para la cuota diaria)
+  const { fiInfo, realMin } = paresRealesPorDia(data, minInt);
   const tardMes: Record<string, number> = {};
-  const marca: Record<string, { ent: number[]; sal: number[]; mes: string; tipo: string }> = {};
   data.forEach((row) => {
-    const fechaStr = fmtCell(row[0]);
-    const fi = fechaAInt(fechaStr);
+    const fi = fechaAInt(fmtCell(row[0]));
     if (isNaN(fi) || fi < minInt) return;
-    const servicio = (row[1] || "").toString();
-    const tipo = (row[3] || "").toString();
-    const estado = (row[9] || "").toString();
-    const dObj = fechaADate(fechaStr);
-    if (!dObj) return;
-    const dow = dObj.getDay();
-    const mesF = mesDeFechaStr(fechaStr);
-    dayMes[fi] = mesF;
-    dayDow[fi] = dow;
-    if (tipo === "Entrada" && estado.indexOf("Tarde") === 0) tardMes[mesF] = (tardMes[mesF] || 0) + 1;
-    const hm = horaAMin(fmtCell(row[4]));
-    if (servHor[servicio]) {
-      if (tipo === "Entrada" && servHor[servicio][dow]) {
-        const dur = horaAMin(servHor[servicio][dow][1]) - horaAMin(servHor[servicio][dow][0]);
-        if (!isNaN(dur) && dur > 0) dayReg[fi] = (dayReg[fi] || 0) + dur;
-      }
-    } else if (SERVICIOS_LIBRES.indexOf(servicio) !== -1 || esFichadaDepto(servicio)) {
-      const key = servicio + "|" + fi;
-      const e = dayLibrePares[key] || (dayLibrePares[key] = { ent: [], sal: [] });
-      if (!isNaN(hm)) (tipo === "Entrada" ? e.ent : e.sal).push(hm);
+    if ((row[3] || "").toString() === "Entrada" && (row[9] || "").toString().indexOf("Tarde") === 0) {
+      const m = mesDeFechaStr(fmtCell(row[0])); tardMes[m] = (tardMes[m] || 0) + 1;
     }
-    const feriado = esFeriado(fi);
-    if (feriado || dow === 0) {
-      const key = servicio + "|" + fi;
-      const s = marca[key] || (marca[key] = { ent: [], sal: [], mes: mesF, tipo: feriado ? "feriado" : "domingo" });
-      if (!isNaN(hm)) (tipo === "Entrada" ? s.ent : s.sal).push(hm);
-    }
-  });
-  // Minutos reales de libres por día (emparejando entrada→salida de cada servicio).
-  const dayLibre: Record<number, number> = {};
-  Object.keys(dayLibrePares).forEach((k) => {
-    const e = dayLibrePares[k];
-    e.ent.sort((a, b) => a - b); e.sal.sort((a, b) => a - b);
-    const n = Math.min(e.ent.length, e.sal.length);
-    const fi = Number(k.split("|")[1]);
-    for (let i = 0; i < n; i++) { const dur = e.sal[i] - e.ent[i]; if (dur > 0) dayLibre[fi] = (dayLibre[fi] || 0) + dur; }
-  });
-  const specialMes: Record<string, { domingoH: number; feriadoH: number; domingoDias: Record<string, boolean>; feriadoDias: Record<string, boolean> }> = {};
-  Object.keys(marca).forEach((k) => {
-    const s = marca[k];
-    s.ent.sort((a, b) => a - b); s.sal.sort((a, b) => a - b);
-    const n = Math.min(s.ent.length, s.sal.length);
-    let tot = 0;
-    for (let i = 0; i < n; i++) { const dur = s.sal[i] - s.ent[i]; if (dur > 0) tot += dur; }
-    const fi = k.split("|")[1];
-    const o = specialMes[s.mes] || (specialMes[s.mes] = { domingoH: 0, feriadoH: 0, domingoDias: {}, feriadoDias: {} });
-    if (s.tipo === "feriado") { o.feriadoH += tot / 60; o.feriadoDias[fi] = true; }
-    else { o.domingoH += tot / 60; o.domingoDias[fi] = true; }
   });
   const mes: Record<string, any> = {};
   const bucket = (m: string) => mes[m] || (mes[m] = { overtime: 0, trabajadas: 0, domingo: 0, feriado: 0, domingoDias: 0, feriadoDias: 0, tardanzas: 0 });
-  Object.keys(dayMes).forEach((fiStr) => {
+  Object.keys(fiInfo).forEach((fiStr) => {
     const fi = Number(fiStr);
-    const reg = dayReg[fi] || 0, lib = dayLibre[fi] || 0;
-    const quotaMin = cuotaDiariaMin(empleado, dayDow[fi] ?? 0);
-    const extra = lib <= 0 ? 0 : Math.max(0, Math.min(lib, reg + lib - quotaMin));
-    const o = bucket(dayMes[fi]);
-    o.overtime += extra / 60;
-    o.trabajadas += (reg + lib) / 60;
-  });
-  Object.keys(specialMes).forEach((m) => {
-    const o = bucket(m);
-    o.domingo += specialMes[m].domingoH;
-    o.feriado += specialMes[m].feriadoH;
-    o.domingoDias += Object.keys(specialMes[m].domingoDias).length;
-    o.feriadoDias += Object.keys(specialMes[m].feriadoDias).length;
+    const info = fiInfo[fi];
+    const real = realMin[fi] || 0;
+    const o = bucket(info.mes);
+    o.trabajadas += real / 60;
+    if (info.dow !== 0) {
+      const q = cuotaDiariaMin(empleado, info.dow);
+      if (real > q) o.overtime += (real - q) / 60;
+    } else {
+      o.domingo += real / 60;
+      if (real > 0) o.domingoDias += 1;
+    }
+    if (esFeriado(fi) && real > 0) { o.feriado += real / 60; o.feriadoDias += 1; }
   });
   Object.keys(tardMes).forEach((m) => { bucket(m).tardanzas += tardMes[m]; });
   const r1 = (x: number) => Math.round(x * 10) / 10;
@@ -980,68 +948,28 @@ function emparejarFichadas(ent: number[], sal: number[]) {
   return out;
 }
 async function novedadesDe(empleado: string) {
-  const servHor = HORARIOS[empleado] || {};
+  // Planilla SIMPLE (2026-12-05, pedido de Andi): SOLO 4 cosas, por día:
+  //   1) Feriado trabajado · 2) Feriado NO trabajado · 3) Horas extra (horas reales
+  //   del día − cuota diaria, L-V/sáb) · 4) Domingo trabajado.
+  // NO va el detalle de finales de obra / suplencias / horas-extra-fichadas.
   const data = await fichasVals_(empleado);
-  if (!data.length) return { dias: [], excedente: [] };
-  const dayReg: Record<number, number> = {};          // fi -> min de agenda regular (programada)
-  const dayLibrePares: Record<string, { ent: number[]; sal: number[] }> = {}; // "serv|fi" -> libres reales
-  const dayMes: Record<number, string> = {};          // fi -> "yyyy-MM"
-  const dayDow: Record<number, number> = {};          // fi -> día de semana (para la cuota diaria)
-  const eventos: Record<string, any> = {};            // filas informativas (domingo / libre, por servicio)
-  const entradaSet: Record<string, boolean> = {};     // "serv|fi" con Entrada fichada
-  data.forEach((row) => {
-    const fechaStr = fmtCell(row[0]);
-    const fi = fechaAInt(fechaStr);
-    if (isNaN(fi)) return;
-    const servicio = (row[1] || "").toString();
-    const tipo = (row[3] || "").toString();
-    const dObj = fechaADate(fechaStr);
-    if (!dObj) return;
-    const dow = dObj.getDay();
-    const mesF = mesDeFechaStr(fechaStr);
-    dayMes[fi] = mesF;
-    dayDow[fi] = dow;
-    const hm = horaAMin(fmtCell(row[4]));
-    const esLibre = SERVICIOS_LIBRES.indexOf(servicio) !== -1;
-    const esDepto = esFichadaDepto(servicio);
-    if (tipo === "Entrada") entradaSet[servicio + "|" + fi] = true;
-    if (servHor[servicio]) {
-      if (tipo === "Entrada" && servHor[servicio][dow]) {
-        const dur = horaAMin(servHor[servicio][dow][1]) - horaAMin(servHor[servicio][dow][0]);
-        if (!isNaN(dur) && dur > 0) dayReg[fi] = (dayReg[fi] || 0) + dur;
-      }
-    } else if (esLibre || esDepto) {
-      const key = servicio + "|" + fi;
-      const e = dayLibrePares[key] || (dayLibrePares[key] = { ent: [], sal: [] });
-      if (!isNaN(hm)) (tipo === "Entrada" ? e.ent : e.sal).push(hm);
-    }
-    // Filas informativas: domingo (cualquier servicio) o libre, en cualquier día.
-    // El FERIADO ya NO sale por servicio acá: se arma por DÍA más abajo.
-    if (dow === 0 || esLibre) {
-      const etiqueta = (dow === 0) ? "Domingo" : etiquetaLibre(servicio);
-      const key = servicio + "|" + fi;
-      const s = eventos[key] || (eventos[key] = { fecha: fechaStr, fi, servicio, tipo: etiqueta, mes: mesF, ent: [], sal: [] });
-      if (!isNaN(hm)) (tipo === "Entrada" ? s.ent : s.sal).push(hm);
-    }
-  });
-  // Minutos reales de libres por día (para el total del día y el excedente).
-  const dayLibre: Record<number, number> = {};
-  Object.keys(dayLibrePares).forEach((k) => {
-    const e = dayLibrePares[k];
-    const fi = Number(k.split("|")[1]);
-    emparejarFichadas(e.ent, e.sal).forEach((ev) => { if (ev.minutos > 0) dayLibre[fi] = (dayLibre[fi] || 0) + ev.minutos; });
-  });
-  // Filas informativas (domingo / libre), emparejando entrada→salida.
+  if (!data.length) return { dias: [] };
+  const { fiInfo, entradaSet, realMin } = paresRealesPorDia(data, 0);
   const dias: any[] = [];
-  Object.keys(eventos).forEach((k) => {
-    const s = eventos[k];
-    emparejarFichadas(s.ent, s.sal).forEach((ev) => {
-      dias.push({ mes: s.mes, fecha: s.fecha, fi: s.fi, servicio: s.servicio, tipo: s.tipo, desde: ev.desde, hasta: ev.hasta, minutos: ev.minutos, falta: ev.falta });
-    });
+  // (3) Horas extra en L-V/sáb y (4) Domingo trabajado, por día.
+  Object.keys(fiInfo).forEach((fiStr) => {
+    const fi = Number(fiStr);
+    const info = fiInfo[fi];
+    const real = realMin[fi] || 0;
+    if (info.dow === 0) {
+      if (real > 0) dias.push({ mes: info.mes, fecha: info.fecha, fi, tipo: "Domingo", trabajado: true, minutos: real });
+    } else {
+      const q = cuotaDiariaMin(empleado, info.dow);
+      if (real > q) dias.push({ mes: info.mes, fecha: info.fecha, fi, tipo: "Horas extra", minutos: real - q });
+    }
   });
-  // FERIADOS por DÍA (no por servicio): si hizo TODOS sus servicios agendados ese
-  // feriado = "trabajado"; si quedó alguno sin hacer (esté o no autorizado) = "no
-  // trabajado". Solo para feriados en los que tenía servicios agendados.
+  // (1)(2) Feriados por DÍA: hizo TODOS sus servicios agendados = trabajado; quedó
+  // alguno sin hacer (autorizado o no) = no trabajado. Solo si tenía agenda ese día.
   const hoyIntN = (() => { const d = new Date(); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); })();
   const altaIntN = fechaAInt((VACAS_CONFIG[empleado] || ({} as any)).alta);
   const ausDesdeN = fechaAInt(AUSENCIAS_DESDE);
@@ -1051,31 +979,17 @@ async function novedadesDe(empleado: string) {
     const fi = fechaAInt(fstr);
     if (isNaN(fi) || fi < pisoN || fi >= hoyIntN) return;
     const servs = serviciosRegularesEnFecha(empleado, fstr);
-    if (!servs.length) return;                                   // no tenía agenda ese feriado
+    if (!servs.length) return;
     const mesF2 = mesDeFechaStr(fstr);
     const faltan = servs.filter((sv) => !entradaSet[sv.servicio + "|" + fi]);
     if (faltan.length === 0) {
-      const totalMin = (dayReg[fi] || 0) + (dayLibre[fi] || 0);
-      dias.push({ mes: mesF2, fecha: fstr, fi, servicio: servs.map((s) => s.servicio).join(", "), tipo: "Feriado", trabajado: true, desde: null, hasta: null, minutos: totalMin });
+      dias.push({ mes: mesF2, fecha: fstr, fi, servicio: servs.map((s) => s.servicio).join(", "), tipo: "Feriado", trabajado: true, minutos: realMin[fi] || 0 });
     } else {
-      dias.push({ mes: mesF2, fecha: fstr, fi, servicio: faltan.map((s) => s.servicio).join(", "), tipo: "Feriado", noTrabajado: true, desde: null, hasta: null, minutos: 0 });
+      dias.push({ mes: mesF2, fecha: fstr, fi, servicio: faltan.map((s) => s.servicio).join(", "), tipo: "Feriado", noTrabajado: true, minutos: 0 });
     }
   });
-  const ord = (x: number | null) => (x == null ? 1e9 : x);
-  dias.sort((a, b) => a.fi - b.fi || ord(a.desde) - ord(b.desde));
-  // Excedente DIARIO por mes (mismo criterio que horasExtraDe): lo que los libres
-  // empujan por encima de la cuota diaria (contrato/6).
-  const exMes: Record<string, number> = {};
-  Object.keys(dayMes).forEach((fiStr) => {
-    const fi = Number(fiStr);
-    const reg = dayReg[fi] || 0, lib = dayLibre[fi] || 0;
-    const quotaMin = cuotaDiariaMin(empleado, dayDow[fi] ?? 0);
-    const extra = lib <= 0 ? 0 : Math.max(0, Math.min(lib, reg + lib - quotaMin));
-    if (extra > 0) exMes[dayMes[fi]] = (exMes[dayMes[fi]] || 0) + extra / 60;
-  });
-  const r1 = (x: number) => Math.round(x * 10) / 10;
-  const excedente = Object.keys(exMes).sort().map((m) => ({ mes: m, horas: r1(exMes[m]) }));
-  return { dias, excedente };
+  dias.sort((a, b) => a.fi - b.fi);
+  return { dias };
 }
 
 // ---- Tiempo extra por fichada ----
@@ -1233,7 +1147,7 @@ Deno.serve(async (req) => {
         status: "ok",
         records: await Promise.all(EMPLEADOS.map(async (e) => {
           const n = await novedadesDe(e);
-          return { empleado: e, contrato: horasContratoSemanal(e), dias: n.dias, excedente: n.excedente, tiempoExtra: await tiempoExtraAprobadoDe(e) };
+          return { empleado: e, contrato: horasContratoSemanal(e), dias: n.dias };
         })),
       }));
     }

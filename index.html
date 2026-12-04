@@ -5003,13 +5003,9 @@
     }
     return mes === st.periodo;
   }
-  // Días + excedente de un empleado, ya recortados al período elegido.
+  // Días de un empleado, recortados al período elegido.
   function novedadesFiltradas(r, st) {
-    return {
-      dias:        filtrarPeriodo(r.dias || [], st),
-      excedente:   (r.excedente || []).filter(e => mesEnPeriodo(e.mes, st)),
-      tiempoExtra: filtrarPeriodo(r.tiempoExtra || [], st)
-    };
+    return { dias: filtrarPeriodo(r.dias || [], st) };
   }
 
   function renderAdminNovedades() {
@@ -5021,16 +5017,14 @@
 
     const empleados = records.map(r => r.empleado).sort((a, b) => a.localeCompare(b));
     const recEmp = st.emp ? records.filter(r => r.empleado === st.emp) : records;
-    const mesesSet = [...new Set(recEmp.flatMap(r =>
-      [...(r.dias || []).map(d => mesKey(d.fecha)), ...(r.excedente || []).map(e => e.mes),
-       ...(r.tiempoExtra || []).map(t => mesKey(t.fecha))]))]
+    const mesesSet = [...new Set(recEmp.flatMap(r => (r.dias || []).map(d => mesKey(d.fecha))))]
       .filter(k => k && k !== "0000-00").sort().reverse();
     const barHtml = filtroBarHtml("nov", st, { empleados, meses: mesesSet });
     const dlHtml = `<button class="btn btn-primary" style="margin-bottom:12px;" onclick="abrirDescargaNovedades()">⬇️ Descargar planilla (Excel)</button>`;
 
     const cuerpo = recEmp.map(r => {
       const nf = novedadesFiltradas(r, st);
-      if (!nf.dias.length && !nf.excedente.length && !nf.tiempoExtra.length) {
+      if (!nf.dias.length) {
         return `
         <div class="hist-day">
           <div class="hist-day-label">${r.empleado}</div>
@@ -5038,50 +5032,34 @@
         </div>`;
       }
       const filasDias = nf.dias.map(d => {
-        const badge = d.licencia ? "badge-sinasignar"
-                    : d.noTrabajado ? "badge-salida"
-                    : d.tipo === "Feriado" ? "badge-tarde"
-                    : d.tipo === "Domingo" ? "badge-comprado" : "badge-extra";
-        const horaTxt = d.trabajado
-              ? `✅ <b style="color:#16a34a;">trabajó el feriado</b>${d.minutos ? " · " + fmtMinutos(d.minutos) : ""}`
-              : d.licencia
-              ? `<b>Licencia otorgada (feriado)</b> · ${tipoLicenciaLabel(d.licenciaTipo)}`
-              : d.noTrabajado
-              ? `🚫 <b style="color:#dc2626;">no trabajó el feriado</b>`
-              : d.falta === "salida"
-              ? `🕐 ${minAHHMM(d.desde)} → <b style="color:#dc2626;">sin salida</b>`
-              : d.falta === "entrada"
-              ? `🕐 <b style="color:#dc2626;">sin entrada</b> → ${minAHHMM(d.hasta)}`
-              : `🕐 ${minAHHMM(d.desde)}–${minAHHMM(d.hasta)} · ${fmtMinutos(d.minutos)}`;
+        // Solo 4 tipos: Feriado (trabajado/no), Domingo trabajado, Horas extra.
+        let badge, titulo, detalle;
+        if (d.tipo === "Feriado" && d.trabajado) {
+          badge = "badge-tarde"; titulo = "🎌 Feriado trabajado";
+          detalle = `${d.servicio || ""}${d.minutos ? " · " + fmtMinutos(d.minutos) : ""}`;
+        } else if (d.tipo === "Feriado") {
+          badge = "badge-salida"; titulo = `🎌 <b style="color:#dc2626;">Feriado NO trabajado</b>`;
+          detalle = d.servicio ? `faltó: ${d.servicio}` : "";
+        } else if (d.tipo === "Domingo") {
+          badge = "badge-comprado"; titulo = "🗓️ Domingo trabajado";
+          detalle = d.minutos ? fmtMinutos(d.minutos) : "";
+        } else { // Horas extra
+          badge = "badge-entrada"; titulo = "⏱️ Horas extra";
+          detalle = `${fmtMinutos(d.minutos)} por encima de la cuota del día`;
+        }
         return `
         <div class="hist-row salida">
           <div>
-            <div class="hr-serv">${diaSemanaNombre(d.fecha)} ${d.fecha} · ${d.servicio}</div>
-            <div class="hr-hora">${horaTxt}</div>
+            <div class="hr-serv">${diaSemanaNombre(d.fecha)} ${d.fecha}</div>
+            <div class="hr-hora">${titulo}${detalle ? " · " + detalle : ""}</div>
           </div>
           <span class="badge ${badge}">${d.tipo}</span>
         </div>`;
       }).join("");
-      const filasEx = nf.excedente.map(e => `
-        <div class="hist-row">
-          <div>
-            <div class="hr-serv">Horas extra · ${mesLabel(e.mes)}</div>
-            <div class="hr-hora">trabajos fuera de agenda por encima de la cuota diaria (${r.contrato === 44 ? "8 hs L-V, 4 hs sáb" : "4 hs L-V y sáb"})</div>
-          </div>
-          <span class="badge badge-entrada">${e.horas} hs</span>
-        </div>`).join("");
-      const filasTE = nf.tiempoExtra.map(t => `
-        <div class="hist-row salida">
-          <div>
-            <div class="hr-serv">${diaSemanaNombre(t.fecha)} ${t.fecha} · ${t.servicio}</div>
-            <div class="hr-hora">⏱️ tiempo extra aprobado · ${fmtMinutos(t.minutos)}</div>
-          </div>
-          <span class="badge badge-extra">Extra</span>
-        </div>`).join("");
       return `
         <div class="hist-day">
           <div class="hist-day-label">${r.empleado}</div>
-          ${filasDias}${filasTE}${filasEx}
+          ${filasDias}
         </div>`;
     }).join("");
 
@@ -5130,13 +5108,10 @@
   // Color (fondo + texto) de la celda "Tipo" según la categoría de la novedad.
   function novCategoria(tipo, detalle) {
     const t = ((tipo || "") + " " + (detalle || "")).toLowerCase();
-    if (/falt|no trabaj|sin salida|sin entrada/.test(t)) return { bg: "#fdecea", fg: "#b91c1c", lbl: "Falta / sin fichar" };
-    if (/licencia/.test(t))  return { bg: "#eef2f7", fg: "#475569", lbl: "Licencia" };
-    if (/excedente|horas extra/.test(t)) return { bg: "#fef3c7", fg: "#92400e", lbl: "Horas extra" };
-    if (/tiempo extra/.test(t)) return { bg: "#ede9fe", fg: "#6d28d9", lbl: "Tiempo extra" };
-    if (/feriado/.test(t))   return { bg: "#ffedd5", fg: "#9a3412", lbl: "Feriado" };
-    if (/domingo/.test(t))   return { bg: "#dbeafe", fg: "#1e40af", lbl: "Domingo" };
-    return { bg: "#d1fae5", fg: "#065f46", lbl: "Servicio libre" };
+    if (/no trabaj/.test(t))   return { bg: "#fdecea", fg: "#b91c1c", lbl: "Feriado no trabajado" };
+    if (/horas extra/.test(t)) return { bg: "#fef3c7", fg: "#92400e", lbl: "Horas extra" };
+    if (/domingo/.test(t))     return { bg: "#dbeafe", fg: "#1e40af", lbl: "Domingo" };
+    return { bg: "#ffedd5", fg: "#9a3412", lbl: "Feriado" }; // feriado trabajado
   }
 
   // ===== Generador de XLSX nativo (OOXML) en JS puro, sin librerías =====
@@ -5239,10 +5214,8 @@
     const periodoTxt = st.periodo === "all" ? "Todos los meses" : mesLabel(st.periodo);
     rows.push([{ v: `Planilla de novedades${st.emp ? " · " + st.emp : ""} · ${periodoTxt}`, s: stTitle }]);
     merges.push("A1:" + _colName(nCols - 1) + "1");
-    const legendCats = [["#ffedd5", "#9a3412", "Feriado"], ["#dbeafe", "#1e40af", "Domingo"],
-      ["#d1fae5", "#065f46", "Servicio libre"], ["#ede9fe", "#6d28d9", "Tiempo extra"],
-      ["#fef3c7", "#92400e", "Horas extra"], ["#fdecea", "#b91c1c", "Falta / sin fichar"],
-      ["#eef2f7", "#475569", "Licencia"]];
+    const legendCats = [["#ffedd5", "#9a3412", "Feriado trabajado"], ["#fdecea", "#b91c1c", "Feriado no trabajado"],
+      ["#dbeafe", "#1e40af", "Domingo"], ["#fef3c7", "#92400e", "Horas extra"]];
     rows.push(legendCats.map(l => ({ v: l[2], s: S.style({ bold: true, bg: hex(l[0]), color: hex(l[1]) }) })));
     rows.push(colNames.map(c => ({ v: c, s: stHead })));
 
@@ -5250,21 +5223,20 @@
       const nf = novedadesFiltradas(r, st);
       const filas = [];
       nf.dias.forEach(d => {
-        const detalle = d.trabajado ? "Trabajó el feriado"
-          : d.licencia ? ("Licencia: " + (d.licenciaTipo || "Vacaciones"))
-          : d.noTrabajado ? "No trabajó el feriado"
-          : d.falta === "salida" ? "Sin salida"
-          : d.falta === "entrada" ? "Sin entrada"
-          : fmtMinutos(d.minutos);
+        let tipoLbl, detalle, horas;
+        if (d.tipo === "Feriado" && d.trabajado) {
+          tipoLbl = "Feriado"; detalle = "Trabajó el feriado"; horas = d.minutos ? dec(d.minutos) : "";
+        } else if (d.tipo === "Feriado") {
+          tipoLbl = "Feriado"; detalle = "No trabajó el feriado" + (d.servicio ? " (" + d.servicio + ")" : ""); horas = "";
+        } else if (d.tipo === "Domingo") {
+          tipoLbl = "Domingo"; detalle = "Trabajó domingo"; horas = d.minutos ? dec(d.minutos) : "";
+        } else {
+          tipoLbl = "Horas extra"; detalle = fmtMinutos(d.minutos) + " sobre la cuota del día"; horas = dec(d.minutos);
+        }
         filas.push({ mes: mesLabel(mesKey(d.fecha)), fecha: d.fecha, dia: diaSemanaNombre(d.fecha),
-          tipo: d.tipo, servicio: d.servicio,
-          desde: d.desde == null ? "" : minAHHMM(d.desde), hasta: d.hasta == null ? "" : minAHHMM(d.hasta),
-          detalle, horas: d.minutos ? dec(d.minutos) : "", sortk: fechaKey(d.fecha) });
+          tipo: tipoLbl, servicio: d.servicio || "", desde: "", hasta: "",
+          detalle, horas, sortk: fechaKey(d.fecha) });
       });
-      nf.tiempoExtra.forEach(t => filas.push({ mes: mesLabel(mesKey(t.fecha)), fecha: t.fecha, dia: diaSemanaNombre(t.fecha),
-        tipo: "Tiempo extra", servicio: t.servicio, desde: "", hasta: "", detalle: fmtMinutos(t.minutos), horas: dec(t.minutos), sortk: fechaKey(t.fecha) }));
-      nf.excedente.forEach(e => filas.push({ mes: mesLabel(e.mes), fecha: "", dia: "", tipo: "Horas extra",
-        servicio: "", desde: "", hasta: "", detalle: fmtMinutos(e.horas * 60), horas: e.horas, sortk: 9e15 }));
 
       rows.push([{ v: "👤 " + r.empleado, s: stBand }]);
       merges.push("A" + rows.length + ":" + _colName(nCols - 1) + rows.length);
