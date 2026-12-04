@@ -830,6 +830,9 @@ const horasContratoSemanal = (empleado: string) =>
 // (0=Dom … 6=Sáb). Jornada completa (44): 8 hs L-V + 4 hs sábado. Reducida (24):
 // 4 hs L-V + 4 hs sábado. Domingo: 0 (no contratado → lo trabajado cuenta extra).
 // Es el umbral contra el que se mide el extra diario (los trabajos fuera de agenda).
+// Umbral: el tiempo extra de un día SOLO se computa si supera 1 hora (más de 60 min).
+// Evita el ruido de "1 min de extra" y los días de agenda regular que dan ~1 h justa.
+const EXTRA_DIARIO_MIN = 60;
 function cuotaDiariaMin(empleado: string, dow: number): number {
   if (dow === 0) return 0;
   if (dow === 6) return 4 * 60;
@@ -912,7 +915,7 @@ async function horasExtraDe(empleado: string) {
     o.trabajadas += real / 60;
     if (info.dow !== 0) {
       const q = cuotaDiariaMin(empleado, info.dow);
-      if (real > q) o.overtime += (real - q) / 60;
+      if (real - q > EXTRA_DIARIO_MIN) o.overtime += (real - q) / 60;
     } else {
       o.domingo += real / 60;
       if (real > 0) o.domingoDias += 1;
@@ -965,7 +968,7 @@ async function novedadesDe(empleado: string) {
       if (real > 0) dias.push({ mes: info.mes, fecha: info.fecha, fi, tipo: "Domingo", trabajado: true, minutos: real });
     } else {
       const q = cuotaDiariaMin(empleado, info.dow);
-      if (real > q) dias.push({ mes: info.mes, fecha: info.fecha, fi, tipo: "Horas extra", minutos: real - q });
+      if (real - q > EXTRA_DIARIO_MIN) dias.push({ mes: info.mes, fecha: info.fecha, fi, tipo: "Horas extra", minutos: real - q });
     }
   });
   // (1)(2) Feriados por DÍA: hizo TODOS sus servicios agendados = trabajado; quedó
