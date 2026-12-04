@@ -5,3 +5,6 @@ CLAUDE.md
 
 # macOS
 .DS_Store
+
+# Supabase CLI temp
+supabase/.temp/
