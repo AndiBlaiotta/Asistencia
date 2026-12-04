@@ -6062,12 +6062,20 @@
 
   function renderClienteDeptos() {
     const cont = document.getElementById(clienteCtx.deptos);
-    // Capacidades por modo: "Hecho" lo ponen admin, supervisor y el empleado de
-    // deptos (Mili); "Supervisado" (certificar) solo admin y supervisor; solicitar/
-    // cancelar/inventario son de admin y cliente.
-    const puedeHecho      = clienteCtx.modo === "admin" || clienteCtx.modo === "supervisor" || clienteCtx.modo === "empleadoDeptos";
+    // Capacidades por modo (2026-12-04, pedido de Andi):
+    // - "Hecho": lo ponen el empleado de deptos NO-supervisor (Mili), el admin y la
+    //   clienta. El SUPERVISOR (Alejandro) NO (su rol es solo certificar) — además
+    //   el tab de deptos de empleado ya está oculto para supervisores.
+    // - "Supervisado" (certificar): solo admin y supervisor, y exige "Hecho" primero.
+    // - Solicitar/cancelar/inventario: admin y cliente.
+    // - "Deshacer" (revertir un estado por error): solo admin.
+    const puedeHecho      = clienteCtx.modo === "admin" || clienteCtx.modo === "cliente" || clienteCtx.modo === "empleadoDeptos";
     const puedeSupervisar = clienteCtx.modo === "admin" || clienteCtx.modo === "supervisor";
     const puedeGestion    = clienteCtx.modo === "admin" || clienteCtx.modo === "cliente";
+    const puedeDeshacer   = clienteCtx.modo === "admin";
+    // El worker (empleado de deptos) no puede marcar hecha una limpieza agendada a
+    // futuro; admin y clienta sí (la "aceptan"). Se evalúa por fecha agendada.
+    const bypassFecha     = clienteCtx.modo === "admin" || clienteCtx.modo === "cliente";
     const eds = (clienteData && clienteData.edificios) || [];
     if (!eds.length) { cont.innerHTML = `<div class="hist-empty">Sin edificios configurados.</div>`; return; }
     const todasHechas = (clienteData && clienteData.hechas) || [];
@@ -6104,6 +6112,11 @@
         // Agendadas: fecha/horario/tareas + Hecho/Cancelar.
         const filasPend = pend.length ? pend.map(s => {
           const horario = hora24(s.desde) + (s.hasta ? "–" + hora24(s.hasta) : "");
+          // Traba por fecha: el worker no puede marcar hecha una limpieza futura.
+          const futura = esFechaFutura(s.fecha);
+          const mostrarHecho = puedeHecho && (bypassFecha || !futura);
+          const notaFutura = (puedeHecho && !bypassFecha && futura)
+            ? `<div class="hr-hora" style="color:var(--gray);font-size:11px;max-width:120px;">Se marca el día agendado</div>` : "";
           return `
             <div class="hist-row" style="padding-left:14px;border-left:3px solid #fed7aa;">
               <div>
@@ -6112,7 +6125,7 @@
                 ${s.nota ? `<div class="hr-hora">📝 ${s.nota}</div>` : ""}
               </div>
               <div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;">
-                ${puedeHecho ? `<button class="btn-mini" style="background:#0a7d5a;color:#fff;border:none;margin:0;" onclick="marcarLimpiezaHecha('${s.id}')">✅ Hecho</button>` : ""}
+                ${mostrarHecho ? `<button class="btn-mini" style="background:#0a7d5a;color:#fff;border:none;margin:0;" onclick="marcarLimpiezaHecha('${s.id}')">✅ Hecho</button>` : notaFutura}
                 ${puedeGestion ? `<button class="btn-mini btn-anular" onclick="cancelarLimpieza('${s.id}')">✖ Cancelar</button>` : ""}
               </div>
             </div>`;
@@ -6134,7 +6147,10 @@
                 <div class="hr-hora">📅 ${fechaConDia(s.fecha)} · 🕒 ${horario} · 🧹 ${s.tareas.join(", ")}</div>
                 ${linea2}
               </div>
-              ${(puedeSupervisar && !supervisado) ? `<button class="btn-mini" style="background:#4f46e5;color:#fff;border:none;margin:0;flex-shrink:0;" onclick="supervisarLimpieza('${s.id}')">🔍 Supervisado</button>` : ""}
+              <div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;">
+                ${(puedeSupervisar && !supervisado) ? `<button class="btn-mini" style="background:#4f46e5;color:#fff;border:none;margin:0;" onclick="supervisarLimpieza('${s.id}')">🔍 Supervisado</button>` : ""}
+                ${puedeDeshacer ? `<button class="btn-mini btn-anular" style="margin:0;" onclick="revertirLimpieza('${s.id}', ${supervisado ? "'Supervisado'" : "'Hecho'"})">↩️ Deshacer</button>` : ""}
+              </div>
             </div>`;
           }).join("")}` : "";
         return header + botones + filasPend + filasHechas;
@@ -6459,6 +6475,25 @@
   async function cancelarLimpieza(id) {
     if (!confirm("¿Cancelar esta solicitud?")) return;
     const j = await fetchJson({ action: "cancelarLimpieza", admin: currentUser, hash: currentHash, id });
+    if (j.status !== "ok") { alert(j.message || "No se pudo."); return; }
+    loadClienteDeptos();
+  }
+
+  // ¿La fecha agendada (dd/mm/yyyy) es posterior a HOY? (traba del "Hecho").
+  function esFechaFutura(dmy) {
+    const d = dmyToDate(dmy);
+    if (!d) return false;
+    const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+    return d.getTime() > hoy.getTime();
+  }
+
+  // Admin: deshace un estado por error (Supervisado→Hecho, o Hecho→vuelve a agendada).
+  async function revertirLimpieza(id, estado) {
+    const msg = estado === "Supervisado"
+      ? "¿Deshacer la certificación? Vuelve a estado 'Hecho' (pendiente de certificar) y deja de contar para la facturación."
+      : "¿Deshacer el 'Hecho'? La limpieza vuelve a quedar como agendada (pendiente).";
+    if (!confirm(msg)) return;
+    const j = await fetchJson({ action: "revertirLimpieza", admin: currentUser, hash: currentHash, id });
     if (j.status !== "ok") { alert(j.message || "No se pudo."); return; }
     loadClienteDeptos();
   }

@@ -1866,17 +1866,29 @@ Deno.serve(async (req) => {
     }
 
     // ---- DEPTOS: marcar hecha ----
+    // Punto 2 (separar roles): el SUPERVISOR (Alejandro) NO puede marcar "Hecho"
+    // (su rol es solo certificar). Lo marcan el empleado de deptos NO-supervisor
+    // (Mili Jelvez), el admin o la clienta — así quien certifica valida trabajo
+    // que marcó OTRO. Punto 3 (traba por fecha): el worker no puede marcar hecha
+    // una limpieza agendada para una fecha FUTURA; la acepta admin o clienta.
     if (p.action === "marcarLimpiezaHecha" && p.id) {
-      const quien = (p.admin || p.usuario || p.empleado || "").toString();
-      const empDeptoOk = (await checkAuth(p.empleado, p.hash)) && esDeptoPersona(p.empleado);
-      if (!(await checkAdmin(p.admin, p.hash)) && !(await checkSupervisor(p.usuario, p.hash)) && !empDeptoOk) return jsonOut({ status: "error", message: "No autorizado" });
-      const rows = await supaSelect("solicitudes_deptos", `app_id=eq.${eq(p.id)}&estado=eq.Pendiente&select=id&limit=1`);
+      const esAdm = await checkAdmin(p.admin, p.hash);
+      const esCli = !esAdm && await checkCliente(p.admin, p.hash);
+      const esWorker = !esAdm && !esCli &&
+        (await checkAuth(p.empleado, p.hash)) && esDeptoPersona(p.empleado) && !esSupervisor(p.empleado);
+      if (!esAdm && !esCli && !esWorker) return jsonOut({ status: "error", message: "No autorizado" });
+      const quien = (esWorker ? p.empleado : p.admin || "").toString();
+      const rows = await supaSelect("solicitudes_deptos", `app_id=eq.${eq(p.id)}&estado=eq.Pendiente&select=id,fecha&limit=1`);
       if (!rows.length) return jsonOut({ status: "error", message: "No encontrada o ya resuelta" });
+      const fAgendada = (rows[0].fecha || "").toString();
+      if (esWorker && fechaAInt(fAgendada) > fechaAInt(fechaHoy())) {
+        return jsonOut({ status: "error", message: `Esta limpieza está agendada para el ${fAgendada}: no se puede marcar como hecha antes de esa fecha. Si hay que adelantarla, la tiene que aceptar el administrador o la clienta.` });
+      }
       await supaUpdate("solicitudes_deptos", `app_id=eq.${eq(p.id)}&estado=eq.Pendiente`, { estado: "Hecho", hecho_por: quien, fecha_hecho: fechaHoraHoy() });
       return jsonOut({ status: "ok" });
     }
 
-    // ---- DEPTOS: certificar supervisado ----
+    // ---- DEPTOS: certificar supervisado (solo admin/supervisor; exige "Hecho") ----
     if (p.action === "supervisarLimpieza" && p.id) {
       const quien = (p.admin || p.usuario || "").toString();
       if (!(await checkAdmin(p.admin, p.hash)) && !(await checkSupervisor(p.usuario, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
@@ -1884,6 +1896,25 @@ Deno.serve(async (req) => {
       if (!rows.length) return jsonOut({ status: "error", message: "No encontrada o no está en estado Hecho" });
       await supaUpdate("solicitudes_deptos", `app_id=eq.${eq(p.id)}&estado=eq.Hecho`, { estado: "Supervisado", supervisado_por: quien, fecha_supervisado: fechaHoraHoy() });
       return jsonOut({ status: "ok" });
+    }
+
+    // ---- DEPTOS: admin deshace un estado (punto 1: echar atrás errores de otros) ----
+    // Supervisado -> Hecho (limpia la certificación) ; Hecho -> Pendiente (vuelve a
+    // agendada, limpia el "hecho por"). Solo admin.
+    if (p.action === "revertirLimpieza" && p.id) {
+      if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
+      const rows = await supaSelect("solicitudes_deptos", `app_id=eq.${eq(p.id)}&select=estado&limit=1`);
+      if (!rows.length) return jsonOut({ status: "error", message: "No encontrada" });
+      const estado = (rows[0].estado || "").toString();
+      if (estado === "Supervisado") {
+        await supaUpdate("solicitudes_deptos", `app_id=eq.${eq(p.id)}`, { estado: "Hecho", supervisado_por: "", fecha_supervisado: "" });
+        return jsonOut({ status: "ok", estado: "Hecho" });
+      }
+      if (estado === "Hecho") {
+        await supaUpdate("solicitudes_deptos", `app_id=eq.${eq(p.id)}`, { estado: "Pendiente", hecho_por: "", fecha_hecho: "" });
+        return jsonOut({ status: "ok", estado: "Pendiente" });
+      }
+      return jsonOut({ status: "error", message: "No hay nada para deshacer en esta limpieza." });
     }
 
     // ---- DEPTOS: fichables hoy por empleado de deptos ----
