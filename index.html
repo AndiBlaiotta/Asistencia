@@ -6024,6 +6024,26 @@
 
   function openAdminClientes() {
     adminShowStep("clientes");
+    clientePreview = false;
+    clienteCtx = { deptos: "cliente-deptos", hist: "cliente-historial", fact: "cliente-factura", modo: "admin" };
+    loadClienteDeptos();
+  }
+
+  // Vista previa de la clienta (admin viendo cómo lo ve Milagros Salim). Se queda en
+  // la MISMA pantalla/contenedores del admin pero en modo "cliente" (sin códigos, sin
+  // botones Limpio/Hecho, con Solicitar/Cancelar/Inventario), filtrado a sus edificios.
+  // Las credenciales siguen siendo las del admin (deptosAuth manda admin+hash).
+  let clientePreview = false;
+  const PREVIEW_CLIENTE = "Milagros Salim";
+  function verComoCliente() {
+    clientePreview = true;
+    deptoSel = null; deptoFiltro = "depto";
+    clienteCtx = { deptos: "cliente-deptos", hist: "cliente-historial", fact: "cliente-factura", modo: "cliente" };
+    loadClienteDeptos();
+  }
+  function salirPreviewCliente() {
+    clientePreview = false;
+    deptoSel = null; deptoFiltro = "depto";
     clienteCtx = { deptos: "cliente-deptos", hist: "cliente-historial", fact: "cliente-factura", modo: "admin" };
     loadClienteDeptos();
   }
@@ -6124,9 +6144,23 @@
     const subChip = (ei, depto, v, sel, label) =>
       `<button class="btn-mini ${v === sel ? "" : "btn-cambiar"}" style="margin:0;${v === sel ? "background:#4f46e5;color:#fff;border:none;" : ""}" onclick="setDeptoSub(${ei}, '${esc(depto)}', '${v}')">${label}</button>`;
 
+    // OJO: NO se reindexa `eds` (los modales usan ei = índice en clienteData.edificios).
+    // En vista previa de la clienta se OCULTAN los edificios que no son de ella, pero
+    // se conservan los índices originales.
     const eds = (clienteData && clienteData.edificios) || [];
-    if (!eds.length) { cont.innerHTML = `<div class="hist-empty">Sin edificios configurados.</div>`; return; }
-    const todasHechas = (clienteData && clienteData.hechas) || [];
+    const visibleEd = (e) => !clientePreview || e.cliente === PREVIEW_CLIENTE;
+    const nombresVis = new Set(eds.filter(visibleEd).map(e => e.nombre));
+    const todasHechas = ((clienteData && clienteData.hechas) || []).filter(h => !clientePreview || nombresVis.has(h.edificio));
+    // Barra de vista previa de la clienta: botón para entrar (en admin) / salir.
+    const topBar = clientePreview
+      ? `<div class="filtro-total" style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:#eff6ff;border:1px solid #bfdbfe;">
+           <span>👁️ Viendo como <b>${PREVIEW_CLIENTE}</b> (clienta)</span>
+           <button class="btn-mini btn-cambiar" style="margin:0;" onclick="salirPreviewCliente()">← Volver a vista admin</button>
+         </div>`
+      : (clienteCtx.modo === "admin"
+          ? `<div class="filtro-bar"><button class="btn-mini btn-cambiar" style="margin:0;" onclick="verComoCliente()">👁️ Ver como la clienta (${PREVIEW_CLIENTE})</button></div>`
+          : "");
+    if (!eds.some(visibleEd)) { cont.innerHTML = topBar + `<div class="hist-empty">Sin edificios configurados.</div>`; return; }
 
     // ================= DETALLE de un depto (entraste a uno) =================
     if (deptoSel) {
@@ -6164,7 +6198,7 @@
         if (sub === "hechas")     cuerpo = nHecho ? hechoPend.map(renderHechaRow).join("") : vacio("Ninguna marcada 'Limpio' esperando a Alejandro.");
         else if (sub === "super") cuerpo = nSuper ? superv.map(renderHechaRow).join("")   : vacio("Todavía ninguna marcada 'Hecho'.");
         else                      cuerpo = filasPend;
-        cont.innerHTML = `<div class="hist-day">${back}<div class="hist-day-label">🏠 Depto ${d.depto} · ${e.nombre}</div>${codigoHtml}${botones}${chips}${cuerpo}</div>`;
+        cont.innerHTML = topBar + `<div class="hist-day">${back}<div class="hist-day-label">🏠 Depto ${d.depto} · ${e.nombre}</div>${codigoHtml}${botones}${chips}${cuerpo}</div>`;
         return;
       }
       deptoSel = null; // el depto ya no existe: vuelvo a la lista
@@ -6175,7 +6209,7 @@
     // Chips de filtro GENERAL (a través de TODOS los deptos).
     const fChip = (v, label) =>
       `<button class="btn-mini ${v === deptoFiltro ? "" : "btn-cambiar"}" style="margin:0;${v === deptoFiltro ? "background:#4f46e5;color:#fff;border:none;" : ""}" onclick="setDeptoFiltro('${v}')">${label}</button>`;
-    let totProg = 0; eds.forEach(e => e.deptos.forEach(d => totProg += (d.pendientes || []).length));
+    let totProg = 0; eds.forEach(e => { if (!visibleEd(e)) return; e.deptos.forEach(d => totProg += (d.pendientes || []).length); });
     const totLimpio = todasHechas.filter(h => h.estado === "Hecho").length;
     const totHecho  = todasHechas.filter(h => h.estado === "Supervisado").length;
     const chipsGen = `<div class="filtro-bar" style="gap:6px;flex-wrap:wrap;">
@@ -6190,8 +6224,8 @@
       const ctx = (ed, dp) => `<div class="hr-serv" style="margin-top:6px;">🏢 ${ed} · 🏠 Depto ${dp}</div>`;
       const filas = [];
       if (deptoFiltro === "prog") {
-        eds.forEach(e => e.deptos.forEach(d => (d.pendientes || []).forEach(s =>
-          filas.push({ fi: fechaKey(s.fecha), html: ctx(e.nombre, d.depto) + renderPendRow(s) }))));
+        eds.forEach(e => { if (!visibleEd(e)) return; e.deptos.forEach(d => (d.pendientes || []).forEach(s =>
+          filas.push({ fi: fechaKey(s.fecha), html: ctx(e.nombre, d.depto) + renderPendRow(s) }))); });
       } else {
         const estadoDB = deptoFiltro === "hechas" ? "Hecho" : "Supervisado";
         todasHechas.filter(h => h.estado === estadoDB).forEach(h =>
@@ -6200,12 +6234,13 @@
       filas.sort((a, b) => a.fi - b.fi);
       const cuerpo = filas.length ? filas.map(f => f.html).join("")
         : `<div class="hist-row" style="padding-left:14px;"><div class="hr-hora" style="color:var(--gray);">Nada para mostrar en este filtro.</div></div>`;
-      cont.innerHTML = bannerSinStock + chipsGen + `<div class="hist-day">${cuerpo}</div>`;
+      cont.innerHTML = topBar + bannerSinStock + chipsGen + `<div class="hist-day">${cuerpo}</div>`;
       return;
     }
 
     // Vista POR DEPTO (default): lista compacta, tocar para entrar.
-    cont.innerHTML = bannerSinStock + chipsGen + eds.map((e, ei) => {
+    cont.innerHTML = topBar + bannerSinStock + chipsGen + eds.map((e, ei) => {
+      if (!visibleEd(e)) return "";
       const codigoHtml = (e.codigo && clienteCtx.modo !== "cliente")
         ? `<div class="hr-hora" style="color:#0a7d5a;font-weight:700;padding:2px 0 6px;">🔑 Código de acceso: ${e.codigo}</div>` : "";
       const deptosRows = e.deptos.map(d => {
