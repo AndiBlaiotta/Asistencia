@@ -36,6 +36,8 @@ const PERMISO_TIPOS  = ["Llegada más tarde", "Retiro anticipado"];
 const CLIENTE_EDIFICIOS = [
   { cliente: "Milagros Salim", nombre: "Ravignani 2314, Palermo", codigo: "1485",
     deptos: ["101", "102", "201", "202", "401", "402", "501", "502", "701"] },
+  { cliente: "Milagros Salim", nombre: "Av. Cordoba 4340", codigo: "",
+    deptos: ["Torre 1, 406"] },
 ];
 const CHECKLIST_DEPTO = [
   { clave: "Baño",                          detalle: "Limpieza completa y desinfección.", diario: true },

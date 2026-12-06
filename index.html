@@ -6054,16 +6054,12 @@
     }
   }
 
-  // Qué deptos están desplegados (acordeón). Clave "edificio||depto".
-  let deptosAbiertos = {};
-  function toggleDepto(ei, depto) {
-    const e = clienteData.edificios[ei]; if (!e) return;
-    const key = e.nombre + "||" + depto;
-    deptosAbiertos[key] = !deptosAbiertos[key];
-    renderClienteDeptos();
-  }
-  // Sub-pestaña elegida dentro de cada depto: "prog" | "hechas" | "super".
-  let deptosSubvista = {};
+  // Navegación: se ENTRA a un depto (deptoSel) en vez de desplegarlo en la lista,
+  // así la lista no se estira. null = lista de edificios/deptos.
+  let deptoSel = null;             // { ei, depto } o null
+  let deptosSubvista = {};         // "edificio||depto" -> "prog" | "hechas" | "super"
+  function abrirDepto(ei, depto) { deptoSel = { ei, depto }; renderClienteDeptos(); }
+  function volverDeptos() { deptoSel = null; renderClienteDeptos(); }
   function setDeptoSub(ei, depto, v) {
     const e = clienteData.edificios[ei]; if (!e) return;
     deptosSubvista[e.nombre + "||" + depto] = v;
@@ -6072,101 +6068,80 @@
 
   function renderClienteDeptos() {
     const cont = document.getElementById(clienteCtx.deptos);
-    // Capacidades por modo (2026-12-04, pedido de Andi):
-    // - "Hecho": lo ponen el empleado de deptos NO-supervisor (Mili) y el admin. El
-    //   SUPERVISOR (Alejandro) NO (su rol es solo certificar) — además el tab de
-    //   deptos de empleado ya está oculto para supervisores. La CLIENTA tampoco.
-    // - "Supervisado" (certificar): solo admin y supervisor, y exige "Hecho" primero.
-    // - Solicitar/cancelar/inventario: admin y cliente.
-    // - "Deshacer" (revertir un estado por error): solo admin.
-    const puedeHecho      = clienteCtx.modo === "admin" || clienteCtx.modo === "empleadoDeptos";
-    const puedeSupervisar = clienteCtx.modo === "admin" || clienteCtx.modo === "supervisor";
+    // Capacidades por modo. ETIQUETAS (2026-12-05, pedido de Andi): el "Hecho" del
+    // trabajador (Mili) se muestra como "Limpio"; el "Supervisado" del supervisor
+    // (Alejandro) se muestra como "Hecho" (ahí se genera el ticket / se factura). Los
+    // estados internos de la base siguen siendo Pendiente/Hecho/Supervisado.
+    const puedeLimpio     = clienteCtx.modo === "admin" || clienteCtx.modo === "empleadoDeptos"; // marcar "Limpio"
+    const puedeHechoFinal = clienteCtx.modo === "admin" || clienteCtx.modo === "supervisor";     // marcar "Hecho"
     const puedeGestion    = clienteCtx.modo === "admin" || clienteCtx.modo === "cliente";
     const puedeDeshacer   = clienteCtx.modo === "admin";
-    // El worker (empleado de deptos) no puede marcar hecha una limpieza agendada a
-    // futuro; SOLO el admin puede adelantarla. Se evalúa por fecha agendada.
     const bypassFecha     = clienteCtx.modo === "admin";
+    const esc = (s) => (s || "").toString().replace(/'/g, "\\'");
 
-    // Fila de una limpieza ya hecha (estado "Hecho" o "Supervisado") con sus botones.
+    // Fila de una limpieza ya marcada: estado DB "Hecho" (=Limpio) o "Supervisado" (=Hecho).
     const renderHechaRow = (s) => {
       const horario = hora24(s.desde) + (s.hasta ? "–" + hora24(s.hasta) : "");
-      const supervisado = s.estado === "Supervisado";
-      const linea2 = supervisado
-        ? `<div class="hr-hora" style="color:#4f46e5;font-weight:700;">🔍 Supervisado${s.fechaSupervisado ? " · " + fechaConDia(s.fechaSupervisado) : ""}${s.supervisadoPor ? " · " + s.supervisadoPor : ""}</div>`
-        : `<div class="hr-hora" style="color:#16a34a;">✅ Hecho${s.fechaHecho ? " · " + fechaConDia(s.fechaHecho) : ""}${s.hechoPor ? " · " + s.hechoPor : ""}</div>
-           <div class="hr-hora" style="color:#c2410c;">⏳ Pendiente de certificar</div>`;
+      const esHechoFinal = s.estado === "Supervisado"; // UI: "Hecho"
+      const linea2 = esHechoFinal
+        ? `<div class="hr-hora" style="color:#4f46e5;font-weight:700;">✅ Hecho${s.fechaSupervisado ? " · " + fechaConDia(s.fechaSupervisado) : ""}${s.supervisadoPor ? " · " + s.supervisadoPor : ""}</div>`
+        : `<div class="hr-hora" style="color:#16a34a;">🧹 Limpio${s.fechaHecho ? " · " + fechaConDia(s.fechaHecho) : ""}${s.hechoPor ? " · " + s.hechoPor : ""}</div>
+           <div class="hr-hora" style="color:#c2410c;">⏳ Falta que Alejandro lo marque Hecho</div>`;
       return `
-        <div class="hist-row salida" style="padding-left:14px;border-left:3px solid ${supervisado ? "#c7d2fe" : "#bbf7d0"};">
+        <div class="hist-row salida" style="padding-left:14px;border-left:3px solid ${esHechoFinal ? "#c7d2fe" : "#bbf7d0"};">
           <div>
             <div class="hr-hora">📅 ${fechaConDia(s.fecha)} · 🕒 ${horario} · 🧹 ${s.tareas.join(", ")}</div>
             ${linea2}
           </div>
           <div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;">
-            ${(puedeSupervisar && !supervisado) ? `<button class="btn-mini" style="background:#4f46e5;color:#fff;border:none;margin:0;" onclick="supervisarLimpieza('${s.id}')">🔍 Supervisado</button>` : ""}
-            ${puedeDeshacer ? `<button class="btn-mini btn-anular" style="margin:0;" onclick="revertirLimpieza('${s.id}', ${supervisado ? "'Supervisado'" : "'Hecho'"})">↩️ Deshacer</button>` : ""}
+            ${(puedeHechoFinal && !esHechoFinal) ? `<button class="btn-mini" style="background:#4f46e5;color:#fff;border:none;margin:0;" onclick="supervisarLimpieza('${s.id}')">✅ Hecho</button>` : ""}
+            ${puedeDeshacer ? `<button class="btn-mini btn-anular" style="margin:0;" onclick="revertirLimpieza('${s.id}', ${esHechoFinal ? "'Supervisado'" : "'Hecho'"})">↩️ Deshacer</button>` : ""}
           </div>
         </div>`;
     };
-    // Chip de sub-pestaña (Programadas / Hechas / Supervisadas) dentro de un depto.
     const subChip = (ei, depto, v, sel, label) =>
-      `<button class="btn-mini ${v === sel ? "" : "btn-cambiar"}" style="margin:0;${v === sel ? "background:#4f46e5;color:#fff;border:none;" : ""}" onclick="setDeptoSub(${ei}, '${depto}', '${v}')">${label}</button>`;
+      `<button class="btn-mini ${v === sel ? "" : "btn-cambiar"}" style="margin:0;${v === sel ? "background:#4f46e5;color:#fff;border:none;" : ""}" onclick="setDeptoSub(${ei}, '${esc(depto)}', '${v}')">${label}</button>`;
+
     const eds = (clienteData && clienteData.edificios) || [];
     if (!eds.length) { cont.innerHTML = `<div class="hist-empty">Sin edificios configurados.</div>`; return; }
     const todasHechas = (clienteData && clienteData.hechas) || [];
-    // Banner (solo admin): consumibles marcados "sin stock" para comprar/reponer.
-    const bannerSinStock = (clienteCtx.modo === "admin") ? renderSinStockBanner() : "";
-    cont.innerHTML = bannerSinStock + eds.map((e, ei) => {
-      const deptos = e.deptos.map(d => {
-        // Un depto puede tener VARIAS limpiezas agendadas (en días distintos).
-        const pend   = d.pendientes || [];
-        const hechas = todasHechas.filter(h => h.edificio === e.nombre && h.depto === d.depto);
-        const key = e.nombre + "||" + d.depto;
-        const abierto = !!deptosAbiertos[key];
-        // Tres grupos separables: Programadas (Pendiente), Hechas (pend. certificar)
-        // y Supervisadas (certificadas).
-        const hechoPend = hechas.filter(h => h.estado === "Hecho");
-        const superv    = hechas.filter(h => h.estado === "Supervisado");
-        const nProg = pend.length, nHecho = hechoPend.length, nSuper = superv.length;
-        const estado = nProg
-          ? `<span style="color:#c2410c;font-weight:700;">${nProg} agendada${nProg > 1 ? "s" : ""}</span>`
-          : `<span style="color:var(--gray);">Libre</span>`;
-        const resumen =
-          (nHecho ? ` · <span style="color:#16a34a;font-weight:400;">✅ ${nHecho}</span>` : "") +
-          (nSuper ? ` · <span style="color:#4f46e5;font-weight:400;">🔍 ${nSuper}</span>` : "");
-        // Encabezado del depto: clickeable, despliega/colapsa el detalle.
-        const header = `
-          <div class="hist-row" style="cursor:pointer;" onclick="toggleDepto(${ei}, '${d.depto}')">
-            <div><div class="hr-serv">${abierto ? "▾" : "▸"} 🏠 Depto ${d.depto} · ${estado}${resumen}</div></div>
-            <span style="color:var(--gray);font-size:12px;flex-shrink:0;">${abierto ? "ocultar" : "ver"}</span>
-          </div>`;
-        if (!abierto) return header;
 
-        // --- Detalle desplegado ---
+    // ================= DETALLE de un depto (entraste a uno) =================
+    if (deptoSel) {
+      const e = eds[deptoSel.ei];
+      const d = e && e.deptos.find(x => x.depto === deptoSel.depto);
+      if (e && d) {
+        const key = e.nombre + "||" + d.depto;
+        const pend = d.pendientes || [];
+        const hechas = todasHechas.filter(h => h.edificio === e.nombre && h.depto === d.depto);
+        const hechoPend = hechas.filter(h => h.estado === "Hecho");       // "Limpio"
+        const superv    = hechas.filter(h => h.estado === "Supervisado"); // "Hecho"
+        const nProg = pend.length, nHecho = hechoPend.length, nSuper = superv.length;
+        const back = `<div class="hist-row" style="cursor:pointer;" onclick="volverDeptos()"><div><div class="hr-serv" style="color:var(--cyan);font-weight:700;">← Volver a la lista</div></div></div>`;
+        const codigoHtml = (e.codigo && clienteCtx.modo !== "cliente")
+          ? `<div class="hr-hora" style="color:#0a7d5a;font-weight:700;padding:2px 0 6px;">🔑 Código de acceso: ${e.codigo}</div>` : "";
         const botones = puedeGestion ? `
           <div class="hist-row" style="padding-left:14px;">
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="btn-mini btn-cambiar" style="margin:0;" onclick="openSolicitudModal(${ei}, '${d.depto}')">➕ ${pend.length ? "Agendar otra" : "Solicitar"}</button>
-              <button class="btn-mini btn-cambiar" style="margin:0;" onclick="openInventarioModal(${ei}, '${d.depto}')">📦 Inventario</button>
+              <button class="btn-mini btn-cambiar" style="margin:0;" onclick="openSolicitudModal(${deptoSel.ei}, '${esc(d.depto)}')">➕ ${pend.length ? "Agendar otra" : "Solicitar"}</button>
+              <button class="btn-mini btn-cambiar" style="margin:0;" onclick="openInventarioModal(${deptoSel.ei}, '${esc(d.depto)}')">📦 Inventario</button>
             </div>
           </div>` : "";
-        // Sub-pestañas: muestra SOLO el grupo elegido (default Programadas).
         const sub = deptosSubvista[key] || "prog";
         const chips = `
           <div class="hist-row" style="padding-left:14px;">
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              ${subChip(ei, d.depto, "prog",   sub, `📅 Programadas (${nProg})`)}
-              ${subChip(ei, d.depto, "hechas", sub, `✅ Hechas (${nHecho})`)}
-              ${subChip(ei, d.depto, "super",  sub, `🔍 Supervisadas (${nSuper})`)}
+              ${subChip(deptoSel.ei, d.depto, "prog",   sub, `📅 Programadas (${nProg})`)}
+              ${subChip(deptoSel.ei, d.depto, "hechas", sub, `🧹 Limpias (${nHecho})`)}
+              ${subChip(deptoSel.ei, d.depto, "super",  sub, `✅ Hechas (${nSuper})`)}
             </div>
           </div>`;
         const vacio = (msg) => `<div class="hist-row" style="padding-left:14px;"><div class="hr-hora" style="color:var(--gray);">${msg}</div></div>`;
-        // Programadas (agendadas): fecha/horario/tareas + Hecho/Cancelar.
         const filasPend = pend.length ? pend.map(s => {
           const horario = hora24(s.desde) + (s.hasta ? "–" + hora24(s.hasta) : "");
-          // Traba por fecha: el worker no puede marcar hecha una limpieza futura.
           const futura = esFechaFutura(s.fecha);
-          const mostrarHecho = puedeHecho && (bypassFecha || !futura);
-          const notaFutura = (puedeHecho && !bypassFecha && futura)
+          const mostrarLimpio = puedeLimpio && (bypassFecha || !futura);
+          const notaFutura = (puedeLimpio && !bypassFecha && futura)
             ? `<div class="hr-hora" style="color:var(--gray);font-size:11px;max-width:120px;">Se marca el día agendado</div>` : "";
           return `
             <div class="hist-row" style="padding-left:14px;border-left:3px solid #fed7aa;">
@@ -6176,23 +6151,44 @@
                 ${s.nota ? `<div class="hr-hora">📝 ${s.nota}</div>` : ""}
               </div>
               <div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;">
-                ${mostrarHecho ? `<button class="btn-mini" style="background:#0a7d5a;color:#fff;border:none;margin:0;" onclick="marcarLimpiezaHecha('${s.id}')">✅ Hecho</button>` : notaFutura}
+                ${mostrarLimpio ? `<button class="btn-mini" style="background:#0a7d5a;color:#fff;border:none;margin:0;" onclick="marcarLimpiezaHecha('${s.id}')">🧹 Limpio</button>` : notaFutura}
                 ${puedeGestion ? `<button class="btn-mini btn-anular" onclick="cancelarLimpieza('${s.id}')">✖ Cancelar</button>` : ""}
               </div>
             </div>`;
         }).join("") : vacio("Sin limpiezas agendadas.");
-        // Cuerpo = SOLO el grupo elegido.
         let cuerpo;
-        if (sub === "hechas")     cuerpo = nHecho ? hechoPend.map(renderHechaRow).join("") : vacio("Ninguna hecha pendiente de certificar.");
-        else if (sub === "super") cuerpo = nSuper ? superv.map(renderHechaRow).join("")   : vacio("Todavía ninguna supervisada.");
+        if (sub === "hechas")     cuerpo = nHecho ? hechoPend.map(renderHechaRow).join("") : vacio("Ninguna marcada 'Limpio' esperando a Alejandro.");
+        else if (sub === "super") cuerpo = nSuper ? superv.map(renderHechaRow).join("")   : vacio("Todavía ninguna marcada 'Hecho'.");
         else                      cuerpo = filasPend;
-        return header + botones + chips + cuerpo;
-      }).join("");
-      // Código de acceso al edificio: visible para quienes trabajan (admin,
-      // supervisor, empleado de deptos), no para la clienta (ya lo conoce).
+        cont.innerHTML = `<div class="hist-day">${back}<div class="hist-day-label">🏠 Depto ${d.depto} · ${e.nombre}</div>${codigoHtml}${botones}${chips}${cuerpo}</div>`;
+        return;
+      }
+      deptoSel = null; // el depto ya no existe: vuelvo a la lista
+    }
+
+    // ================= LISTA (tocar un depto para entrar) =================
+    const bannerSinStock = (clienteCtx.modo === "admin") ? renderSinStockBanner() : "";
+    cont.innerHTML = bannerSinStock + eds.map((e, ei) => {
       const codigoHtml = (e.codigo && clienteCtx.modo !== "cliente")
         ? `<div class="hr-hora" style="color:#0a7d5a;font-weight:700;padding:2px 0 6px;">🔑 Código de acceso: ${e.codigo}</div>` : "";
-      return `<div class="hist-day"><div class="hist-day-label">🏢 ${e.nombre}</div>${codigoHtml}${deptos}</div>`;
+      const deptosRows = e.deptos.map(d => {
+        const pend = d.pendientes || [];
+        const hechas = todasHechas.filter(h => h.edificio === e.nombre && h.depto === d.depto);
+        const nHecho = hechas.filter(h => h.estado === "Hecho").length;        // "Limpio"
+        const nSuper = hechas.filter(h => h.estado === "Supervisado").length;  // "Hecho"
+        const estado = pend.length
+          ? `<span style="color:#c2410c;font-weight:700;">${pend.length} agendada${pend.length > 1 ? "s" : ""}</span>`
+          : `<span style="color:var(--gray);">Libre</span>`;
+        const resumen =
+          (nHecho ? ` · <span style="color:#16a34a;font-weight:400;">🧹 ${nHecho}</span>` : "") +
+          (nSuper ? ` · <span style="color:#4f46e5;font-weight:400;">✅ ${nSuper}</span>` : "");
+        return `
+          <div class="hist-row" style="cursor:pointer;" onclick="abrirDepto(${ei}, '${esc(d.depto)}')">
+            <div><div class="hr-serv">🏠 Depto ${d.depto} · ${estado}${resumen}</div></div>
+            <span style="color:var(--gray);font-size:18px;flex-shrink:0;">›</span>
+          </div>`;
+      }).join("");
+      return `<div class="hist-day"><div class="hist-day-label">🏢 ${e.nombre}</div>${codigoHtml}${deptosRows}</div>`;
     }).join("");
   }
 
@@ -6490,16 +6486,17 @@
     } catch (e) { msg.className = "error"; msg.textContent = "❌ " + e.message; }
   }
 
+  // Trabajador (Mili)/admin: marca la limpieza como "Limpio" (estado interno "Hecho").
   async function marcarLimpiezaHecha(id) {
-    if (!confirm("¿Marcar esta limpieza como hecha? Queda pendiente de que el supervisor la certifique.")) return;
+    if (!confirm("¿Marcar esta limpieza como 'Limpio'? Queda esperando que Alejandro la marque 'Hecho'.")) return;
     const j = await fetchJson(Object.assign({ action: "marcarLimpiezaHecha", id }, deptosAuth()));
     if (j.status !== "ok") { alert(j.message || "No se pudo."); return; }
     loadClienteDeptos();
   }
 
-  // Supervisor/admin: certifica una limpieza Hecha (pasa a "Supervisado" → se factura).
+  // Supervisor/admin: marca "Hecho" (estado interno "Supervisado") → genera el ticket / se factura.
   async function supervisarLimpieza(id) {
-    if (!confirm("¿Certificar esta limpieza como supervisada? Recién ahí cuenta como visita facturable.")) return;
+    if (!confirm("¿Marcar esta limpieza como 'Hecho'? Recién ahí se genera el ticket y cuenta como visita facturable.")) return;
     const j = await fetchJson(Object.assign({ action: "supervisarLimpieza", id }, deptosAuth()));
     if (j.status !== "ok") { alert(j.message || "No se pudo."); return; }
     loadClienteDeptos();
@@ -6520,11 +6517,11 @@
     return d.getTime() > hoy.getTime();
   }
 
-  // Admin: deshace un estado por error (Supervisado→Hecho, o Hecho→vuelve a agendada).
+  // Admin: deshace un estado por error ("Hecho"→"Limpio", o "Limpio"→vuelve a agendada).
   async function revertirLimpieza(id, estado) {
     const msg = estado === "Supervisado"
-      ? "¿Deshacer la certificación? Vuelve a estado 'Hecho' (pendiente de certificar) y deja de contar para la facturación."
-      : "¿Deshacer el 'Hecho'? La limpieza vuelve a quedar como agendada (pendiente).";
+      ? "¿Deshacer el 'Hecho'? Vuelve a 'Limpio' (esperando a Alejandro) y deja de contar para la facturación."
+      : "¿Deshacer el 'Limpio'? La limpieza vuelve a quedar como agendada (pendiente).";
     if (!confirm(msg)) return;
     const j = await fetchJson({ action: "revertirLimpieza", admin: currentUser, hash: currentHash, id });
     if (j.status !== "ok") { alert(j.message || "No se pudo."); return; }
@@ -6544,9 +6541,9 @@
     const el = document.getElementById(clienteCtx.fact);
     if (!el) return;
     const esAdmin = clienteCtx.modo === "admin";
-    // Solo las certificadas (Supervisado) se facturan.
+    // Solo las marcadas "Hecho" (estado interno Supervisado) se facturan.
     const hechas = ((clienteData && clienteData.hechas) || []).filter(s => s.estado === "Supervisado");
-    if (!hechas.length) { el.innerHTML = `<div class="hist-empty">Todavía no hay visitas certificadas para facturar.</div>`; return; }
+    if (!hechas.length) { el.innerHTML = `<div class="hist-empty">Todavía no hay visitas hechas para facturar.</div>`; return; }
     const meses = [...new Set(hechas.map(s => mesKey(s.fecha)))].filter(k => k !== "0000-00").sort().reverse();
     if (!facturaMes || meses.indexOf(facturaMes) === -1) facturaMes = meses[0];
     const delMes = hechas.filter(s => mesKey(s.fecha) === facturaMes);
