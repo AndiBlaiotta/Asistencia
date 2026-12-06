@@ -6633,10 +6633,12 @@
         const sub = visitas.length * COSTO_VISITA;
         totalGeneral += sub;
         const visHtml = visitas.map(v => `<div class="hr-hora">📅 ${fechaConDia(v.fecha)} · ${fmtPesos(COSTO_VISITA)}</div>`).join("");
+        const remBtn = esAdmin
+          ? `<button class="btn-mini btn-cambiar" style="margin:0;" onclick="generarRemito('${ed.replace(/'/g, "\\'")}','${dep.replace(/'/g, "\\'")}')">🧾 Remito</button>` : "";
         return `<div class="hist-row"><div>
             <div class="hr-serv">🏠 Depto ${dep} · ${visitas.length} ${visitas.length === 1 ? "visita" : "visitas"}</div>
             ${visHtml}
-          </div><span class="badge badge-entrada">${fmtPesos(sub)}</span></div>`;
+          </div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex-shrink:0;"><span class="badge badge-entrada">${fmtPesos(sub)}</span>${remBtn}</div></div>`;
       }).join("");
       return `<div class="hist-day"><div class="hist-day-label">🏢 ${ed}</div>${filas}</div>`;
     }).join("");
@@ -6674,6 +6676,114 @@
     a.download = `facturacion_deptos_${facturaMes}.csv`;
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     URL.revokeObjectURL(url);
+  }
+
+  // ---------- REMITO / FACTURACIÓN (PDF imprimible, admin) ----------
+  // Genera el remito de la empresa (replica la plantilla "FACTURACIÓN" de TRAPO) para
+  // un edificio+depto en el mes seleccionado (facturaMes). Cantidad = visitas "Hecho"
+  // (estado interno Supervisado) de ese depto en el mes. Se abre en una ventana para
+  // imprimir / guardar como PDF. El logo se sirve del mismo origen (location.origin).
+  function generarRemito(edificio, depto) {
+    if (clienteCtx.modo !== "admin") return;
+    const visitas = ((clienteData && clienteData.hechas) || []).filter(s =>
+      s.estado === "Supervisado" && s.edificio === edificio && s.depto === depto && mesKey(s.fecha) === facturaMes);
+    const cantidad = visitas.length;
+    if (!cantidad) { alert("No hay visitas facturables para ese depto en el mes elegido."); return; }
+    const total = cantidad * COSTO_VISITA;
+    const hoy = new Date();
+    const p2 = n => String(n).padStart(2, "0");
+    const fecha = `${p2(hoy.getDate())}/${p2(hoy.getMonth() + 1)}/${hoy.getFullYear()}`;
+    const html = remitoHtml({ fecha, edificio, depto, cantidad, precio: COSTO_VISITA, total,
+      logo: location.origin + "/trapo-logo.png" });
+    const w = window.open("", "_blank");
+    if (!w) { alert("El navegador bloqueó la ventana. Permití pop-ups para generar el remito."); return; }
+    w.document.open(); w.document.write(html); w.document.close();
+  }
+
+  function remitoHtml(d) {
+    const pesos = n => "$" + (n || 0).toLocaleString("es-AR");
+    const servicio = `Por servicio de limpieza del departamento ${d.depto} en el edificio de la calle ${d.edificio}. Con lavado y reposición de ropa blanca.`;
+    const dato = (lab, val) => `<div class="dato"><span class="lab">${lab}</span><span class="val">${val || ""}</span></div>`;
+    return `<!doctype html><html lang="es"><head><meta charset="utf-8">
+<title>Remito · ${d.edificio} · Depto ${d.depto}</title>
+<style>
+  :root{ --azul:#1b9dd9; --azuld:#1668a0; --tinta:#1a1a1a; }
+  *{ box-sizing:border-box; margin:0; padding:0; }
+  html,body{ background:#e9eef2; }
+  body{ font-family:'Segoe UI',system-ui,sans-serif; color:var(--tinta); }
+  .barra{ position:sticky; top:0; display:flex; gap:10px; justify-content:center; padding:12px; background:#0f172a; }
+  .barra button{ font:600 14px/1 system-ui; padding:10px 16px; border-radius:8px; border:0; cursor:pointer; }
+  .b1{ background:var(--azul); color:#fff; } .b2{ background:#334155; color:#fff; }
+  .hoja{ width:210mm; min-height:297mm; margin:16px auto; background:#fff; position:relative;
+         padding:20mm 16mm 0; box-shadow:0 6px 30px rgba(0,0,0,.18); overflow:hidden; }
+  .thin{ font-family:'Century Gothic','Questrial','Trebuchet MS',system-ui,sans-serif; font-weight:300; }
+  .dots{ position:absolute; display:grid; grid-template-columns:repeat(6,10px); gap:10px; }
+  .dots i{ width:3px; height:3px; border-radius:50%; background:#c7ccd1; display:block; }
+  .top{ display:flex; justify-content:space-between; align-items:flex-start; }
+  .logo{ width:62mm; max-width:48%; height:auto; margin-top:-6mm; }
+  .titwrap{ display:flex; align-items:center; gap:10px; margin:6mm 0 2mm; }
+  .chev{ color:var(--azul); font-size:34px; font-weight:800; letter-spacing:-6px; }
+  .titulo{ font-size:40px; letter-spacing:.06em; }
+  .fecha{ text-align:right; font-size:17px; margin-top:4mm; }
+  .fecha b{ font-weight:600; }
+  .datos{ margin:8mm 0 6mm; max-width:120mm; }
+  .dato{ display:flex; align-items:flex-end; gap:8px; margin-bottom:5mm; }
+  .dato .lab{ font-size:15px; white-space:nowrap; }
+  .dato .val{ flex:1; border-bottom:1.5px solid #222; min-height:20px; font-size:15px; font-weight:600; padding:0 4px 2px; }
+  table{ width:100%; border-collapse:collapse; margin:4mm 0 8mm; }
+  th,td{ border:1.3px solid #222; padding:10px 12px; }
+  th{ font-weight:300; font-size:19px; letter-spacing:.06em; text-align:center; }
+  td{ font-size:14px; vertical-align:top; height:26mm; }
+  td.c{ text-align:center; vertical-align:middle; font-size:15px; }
+  .acl-t{ color:var(--azuld); font-weight:800; letter-spacing:.04em; }
+  .acl{ font-size:14px; line-height:1.5; max-width:130mm; }
+  .pie{ position:absolute; left:0; right:0; bottom:0; }
+  .pie .band{ background:var(--azul); height:30mm; display:flex; align-items:center; justify-content:center; gap:40mm;
+              color:#fff; font-size:15px; }
+  .pie .band span{ display:inline-flex; align-items:center; gap:8px; }
+  .pie .bot{ background:var(--azuld); color:#fff; text-align:center; padding:7px; font-size:14px; }
+  @media print{ .barra{ display:none; } body,html{ background:#fff; } .hoja{ margin:0; box-shadow:none; width:auto; min-height:auto; } @page{ size:A4; margin:0; } }
+</style></head><body>
+  <div class="barra">
+    <button class="b1" onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>
+    <button class="b2" onclick="window.close()">Cerrar</button>
+  </div>
+  <div class="hoja">
+    <div class="dots" style="top:12mm;left:14mm;">${'<i></i>'.repeat(18)}</div>
+    <div class="top">
+      <div></div>
+      <img class="logo" src="${d.logo}" alt="TRAPO" onerror="this.style.display='none'">
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;">
+      <div class="titwrap"><span class="chev">»</span><span class="titulo thin">FACTURACIÓN</span></div>
+      <div class="fecha thin">Fecha: <b>${d.fecha}</b></div>
+    </div>
+    <div style="position:relative;">
+      <div class="dots" style="top:2mm;right:2mm;">${'<i></i>'.repeat(36)}</div>
+      <div class="datos">
+        ${dato("Nombre:", d.edificio)}
+        ${dato("Identificacón (depto):", d.depto)}
+        ${dato("Empresa:", "")}
+        ${dato("Teléfono:", "")}
+        ${dato("Correo:", "")}
+      </div>
+    </div>
+    <table>
+      <tr><th class="thin">SERVICIO</th><th class="thin">CANTIDAD</th><th class="thin">PRECIO</th><th class="thin">TOTAL</th></tr>
+      <tr><td>${servicio}</td><td class="c">${d.cantidad}</td><td class="c">${pesos(d.precio)}</td><td class="c">${pesos(d.total)}</td></tr>
+      <tr><td></td><td></td><td></td><td></td></tr>
+    </table>
+    <div class="acl"><span class="acl-t">ACLARACIONES:</span><br>
+      El pago del servicio debe realizarse del 1 al 5 día de cada mes posterior a la facturación. Luego de este periodo se aplicará un aumento del 0,25% diario</div>
+    <div class="pie">
+      <div class="band">
+        <span>📞 +54 9 11 4989-8607</span>
+        <span>✉️ servicios@limpiezatrapo.com</span>
+      </div>
+      <div class="bot">www.limpiezatrapo.com</div>
+    </div>
+  </div>
+</body></html>`;
   }
 
   // ---------- MATERIALES Y COMPRAS (admin, acceso único) ----------
