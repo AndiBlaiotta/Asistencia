@@ -4995,24 +4995,38 @@
   }
 
   function renderTeRow(r) {
-    const acciones = r.estado === "Aprobada"
-      ? `<button class="btn-mini btn-anular" onclick="resolverTE('${r.id}','Anulada')">🗑️ Anular</button>`
-      : r.estado === "Anulada"
-      ? `<button class="btn-mini btn-recibido" onclick="resolverTE('${r.id}','Aprobada')">✅ Aprobar</button>`
-      : `<button class="btn-mini btn-recibido" onclick="resolverTE('${r.id}','Aprobada')">✅ Aprobar</button>
-         <button class="btn-mini btn-anular" onclick="resolverTE('${r.id}','Anulada')">🗑️ Anular</button>`;
     // Registro DIARIO (servicio "Día", sin entrada/salida) vs. registro viejo por turno.
     const linea2 = (r.entrada && r.salida)
-      ? `${hora24(r.entrada)} → ${hora24(r.salida)} · <b>+${fmtMinutos(r.minutos)}</b> extra`
-      : `<b>+${fmtMinutos(r.minutos)}</b> de tiempo extra en el día (horas reales sobre la cuota)`;
+      ? `${hora24(r.entrada)} → ${hora24(r.salida)} · detectado <b>+${fmtMinutos(r.minutos)}</b>`
+      : `detectado <b>+${fmtMinutos(r.minutos)}</b> de tiempo extra en el día (horas reales sobre la cuota)`;
     const linea1 = `${fechaConDia(r.fecha)}${r.servicio && r.servicio !== "Día" ? " · " + r.servicio : ""}`;
+    // Al aprobar se puede aprobar TODO o una PARTE: input en minutos (default = lo
+    // aprobado antes, o lo detectado). "✅ Aprobar" manda ese valor.
+    const defMin = (r.minutosAprobados != null ? r.minutosAprobados : r.minutos);
+    const inputMin = `<input id="te-min-${r.id}" type="number" min="0" max="${r.minutos}" value="${defMin}"
+        style="width:68px;padding:5px;border:1.5px solid var(--border);border-radius:7px;font-size:13px;"> <span style="font-size:12px;color:var(--gray);">min (de ${r.minutos})</span>`;
+    let aprobadoTxt = "", acciones = "";
+    if (r.estado === "Aprobada") {
+      const ap = r.minutosAprobados != null ? r.minutosAprobados : r.minutos;
+      aprobadoTxt = `<div class="mat-fecha" style="color:#16a34a;font-weight:700;">✅ Aprobado: ${fmtMinutos(ap)}${ap !== r.minutos ? ` (de ${fmtMinutos(r.minutos)})` : ""}</div>`;
+      acciones = `${inputMin}
+        <button class="btn-mini btn-recibido" onclick="resolverTE('${r.id}','Aprobada',true)">✏️ Ajustar</button>
+        <button class="btn-mini btn-anular" onclick="resolverTE('${r.id}','Anulada')">🗑️ Anular</button>`;
+    } else if (r.estado === "Anulada") {
+      acciones = `${inputMin}
+        <button class="btn-mini btn-recibido" onclick="resolverTE('${r.id}','Aprobada',true)">✅ Aprobar</button>`;
+    } else { // Pendiente
+      acciones = `${inputMin}
+        <button class="btn-mini btn-recibido" onclick="resolverTE('${r.id}','Aprobada',true)">✅ Aprobar</button>
+        <button class="btn-mini btn-anular" onclick="resolverTE('${r.id}','Anulada')">🗑️ Anular</button>`;
+    }
     return `<div class="mat-item" style="flex-direction:column;align-items:stretch;">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
         <div><div class="mat-nombre">${linea1}</div>
-             <div class="mat-fecha">${linea2}</div></div>
+             <div class="mat-fecha">${linea2}</div>${aprobadoTxt}</div>
         ${teBadge(r.estado)}
       </div>
-      <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">${acciones}</div>
+      <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center;">${acciones}</div>
     </div>`;
   }
 
@@ -5053,17 +5067,23 @@
     }).join("");
   }
 
-  async function resolverTE(id, estado) {
+  async function resolverTE(id, estado, leerInput) {
     if (estado === "Anulada" && !confirm("¿Anular este tiempo extra? No se imputará en las novedades.")) return;
-    // Optimista: actualizo el estado localmente y re-pinto YA, sin recargar todo.
     const rec = (adminTiempoExtraCache || []).find(r => r.id === id);
-    const prev = rec ? rec.estado : null;
-    if (rec) { rec.estado = estado; renderAdminTiempoExtra(); swrSet("adminTiempoExtra", { status: "ok", records: adminTiempoExtraCache }); }
-    const j = await fetchJson({ action: "resolverTiempoExtra", admin: currentUser, hash: currentHash, id, estado });
-    if (j.status !== "ok") {
-      if (rec) { rec.estado = prev; renderAdminTiempoExtra(); } // rollback si falló
-      alert(j.message || "No se pudo actualizar.");
+    const req = { action: "resolverTiempoExtra", admin: currentUser, hash: currentHash, id, estado };
+    // Aprobar TODO o una PARTE: leo los minutos del input de esa fila.
+    if (estado === "Aprobada" && leerInput) {
+      const inp = document.getElementById("te-min-" + id);
+      let min = inp ? parseInt(inp.value, 10) : NaN;
+      const det = rec ? rec.minutos : NaN;
+      if (isNaN(min) || min < 0) { alert("Poné cuántos minutos querés aprobar (0 o más)."); return; }
+      if (!isNaN(det) && min > det) { alert(`No podés aprobar más de lo detectado (${det} min).`); return; }
+      req.minutosAprobados = String(min);
     }
+    const j = await fetchJson(req);
+    if (j.status !== "ok") { alert(j.message || "No se pudo actualizar."); return; }
+    // Recargo para reflejar los minutos aprobados exactos (y el total).
+    loadAdminTiempoExtra();
   }
 
   // ---------- HORAS EXTRA (admin) ----------

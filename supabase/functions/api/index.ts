@@ -1056,11 +1056,13 @@ async function detectarTiempoExtra(empleado: string) {
 async function tiempoExtraAprobadoDe(empleado: string) {
   const desde = fechaAInt(TIEMPO_EXTRA_DESDE);
   const out: any[] = [];
-  (await supaSelect("tiempo_extra", `empleado=eq.${eq(empleado)}&estado=eq.Aprobada&select=fecha,minutos`)).forEach((r) => {
+  (await supaSelect("tiempo_extra", `empleado=eq.${eq(empleado)}&estado=eq.Aprobada&select=fecha,minutos,minutos_aprobados`)).forEach((r) => {
     const fechaStr = (r.fecha || "").toString();
     const fi = fechaAInt(fechaStr);
     if (isNaN(fi) || (!isNaN(desde) && fi < desde)) return;
-    out.push({ mes: mesDeFechaStr(fechaStr), fecha: fechaStr, fi, minutos: Number(r.minutos) || 0 });
+    // Se aprueba el total o una parte: si hay minutos_aprobados, mandan esos.
+    const aprob = (r.minutos_aprobados != null && r.minutos_aprobados !== "") ? Number(r.minutos_aprobados) : Number(r.minutos);
+    out.push({ mes: mesDeFechaStr(fechaStr), fecha: fechaStr, fi, minutos: aprob || 0 });
   });
   out.sort((a, b) => a.fi - b.fi);
   return out;
@@ -2162,20 +2164,34 @@ Deno.serve(async (req) => {
         memPut("te:backfill", "1", 300);
       }
       const desdeTE = fechaAInt(TIEMPO_EXTRA_DESDE);
-      const data = await supaSelect("tiempo_extra", "order=id&select=app_id,empleado,fecha,servicio,entrada,salida,minutos,estado");
+      const data = await supaSelect("tiempo_extra", "order=id&select=app_id,empleado,fecha,servicio,entrada,salida,minutos,minutos_aprobados,estado");
       const records = data
         .filter((r) => { const fi = fechaAInt((r.fecha || "").toString()); return isNaN(desdeTE) || (!isNaN(fi) && fi >= desdeTE); })
-        .map((r) => ({ id: r.app_id, empleado: r.empleado, fecha: r.fecha, servicio: r.servicio, entrada: r.entrada, salida: r.salida, minutos: Number(r.minutos) || 0, estado: r.estado })).reverse();
+        .map((r) => ({ id: r.app_id, empleado: r.empleado, fecha: r.fecha, servicio: r.servicio, entrada: r.entrada, salida: r.salida,
+          minutos: Number(r.minutos) || 0,
+          minutosAprobados: (r.minutos_aprobados != null && r.minutos_aprobados !== "") ? Number(r.minutos_aprobados) : null,
+          estado: r.estado })).reverse();
       return jsonOut({ status: "ok", records });
     }
 
-    // ---- TIEMPO EXTRA: resolver ----
+    // ---- TIEMPO EXTRA: resolver (aprobar TODO o una PARTE del tiempo) ----
     if (p.action === "resolverTiempoExtra" && p.id && p.estado) {
       if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
       if (["Aprobada", "Anulada", "Pendiente"].indexOf(p.estado) === -1) return jsonOut({ status: "error", message: "Estado inválido" });
-      const existe = await supaSelect("tiempo_extra", `app_id=eq.${eq(p.id)}&select=id&limit=1`);
-      if (!existe.length) return jsonOut({ status: "error", message: "Registro no encontrado" });
-      await supaUpdate("tiempo_extra", `app_id=eq.${eq(p.id)}`, { estado: p.estado, resuelto: fechaHoraHoy() });
+      const rows = await supaSelect("tiempo_extra", `app_id=eq.${eq(p.id)}&select=id,minutos&limit=1`);
+      if (!rows.length) return jsonOut({ status: "error", message: "Registro no encontrado" });
+      const patch: Record<string, string> = { estado: p.estado, resuelto: fechaHoraHoy() };
+      if (p.estado === "Aprobada") {
+        // minutosAprobados: cuánto del tiempo detectado se aprueba (default = todo).
+        const det = Number(rows[0].minutos) || 0;
+        let aprob = (p.minutosAprobados != null && p.minutosAprobados !== "") ? parseInt(p.minutosAprobados, 10) : det;
+        if (isNaN(aprob) || aprob < 0) aprob = det;
+        if (aprob > det) aprob = det;              // no se puede aprobar más de lo detectado
+        patch.minutos_aprobados = String(aprob);
+      } else {
+        patch.minutos_aprobados = "";              // al anular/pendientizar, se limpia
+      }
+      await supaUpdate("tiempo_extra", `app_id=eq.${eq(p.id)}`, patch);
       invalidarReportes();
       return jsonOut({ status: "ok" });
     }
