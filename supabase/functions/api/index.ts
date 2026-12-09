@@ -128,6 +128,7 @@ const SERVICIOS_DESDE: Record<string, string> = {
   "Milagros Acuña|Suipacha": "02/11/2026",
   "Rebeca Ayala|Jonte": "02/11/2026",
   "Maria Decimas|Arredondo": "02/11/2026",
+  "Milagros Acuña|San Martín": "09/12/2026", // reasignado de Alejandro a Milagros Acuña
 };
 function servicioDesdeInt(empleado: string, servicio: string): number {
   const f = SERVICIOS_DESDE[empleado + "|" + servicio];
@@ -187,7 +188,6 @@ const HORARIOS: Record<string, Record<string, Record<number, string[]>>> = {
     "Jonte":      { 2: ["12:45", "16:45"], 4: ["12:45", "16:45"] },
   },
   "Alejandro Jelvez": {
-    "San Martín":   { 1: ["16:00", "18:00"], 3: ["16:00", "18:00"], 5: ["16:00", "18:00"] },
     "Del Cimarron": { 2: ["16:00", "18:00"], 6: ["08:00", "10:00"] },
   },
   "Milagros Acuña": {
@@ -196,6 +196,7 @@ const HORARIOS: Record<string, Record<string, Record<number, string[]>>> = {
     "Garcia Silva": { 1: ["11:30", "14:30"], 4: ["11:30", "14:30"] },
     "Suipacha":     { 2: ["11:30", "14:30"], 5: ["11:30", "14:30"] },
     "Jonte":        { 6: ["08:00", "12:00"] },
+    "San Martín":   { 1: ["16:00", "18:00"], 3: ["16:00", "18:00"], 5: ["16:00", "18:00"] },
   },
   "Milagros Jelvez": {},
 };
