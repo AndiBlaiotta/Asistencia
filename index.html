@@ -889,7 +889,7 @@
     <button class="btn btn-cambiar" onclick="adminBackEmpleados()">↩ Volver</button>
     <div class="section-title" style="margin-top:16px;">Materiales · falta comprar (total por producto)</div>
     <button class="btn-refresh" onclick="loadAdminCompras()">🔄 Actualizar</button>
-    <button class="btn btn-primary" style="margin-bottom:12px;" onclick="descargarPedidosCSV()">⬇️ Descargar lista para el distribuidor (Excel)</button>
+    <button class="btn btn-primary" style="margin-bottom:12px;" onclick="descargarPedidosPDF()">⬇️ Descargar lista para el distribuidor (PDF)</button>
     <div id="compras-total"></div>
     <div class="section-title" style="margin-top:20px;">Ver / editar por lugar</div>
     <div style="font-size:12px;color:var(--gray);margin-bottom:8px;">Entrá a un lugar para cambiar el estado de sus productos (comprado, pedido, retirado, liberar) y la cantidad; después tocás una sola vez "Guardar cambios".</div>
@@ -7344,7 +7344,7 @@
   // (1) TOTAL POR PRODUCTO = lo que el distribuidor prepara (suma de todos los
   // servicios), y (2) DETALLE POR SERVICIO = cada lugar con sus cosas y su
   // subtotal. Usa comprasRecords (adminPedidosActivos).
-  function descargarPedidosCSV() {
+  function descargarPedidosPDF() {
     const recs = (comprasRecords || []).filter(r => r.estado === "pedido");
     if (!recs.length) { alert("No hay materiales pedidos para descargar."); return; }
 
@@ -7362,45 +7362,72 @@
     const fechaHoy = `${dd}/${mm}/${hoy.getFullYear()}`;
     const esc = s => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-    let h = "";
-    h += `<tr><td colspan="3" style="font-size:16px;font-weight:bold;">LISTA DE MATERIALES PEDIDOS</td></tr>`;
-    h += `<tr><td colspan="3">Fecha: ${fechaHoy}</td></tr>`;
-    h += `<tr><td colspan="3"></td></tr>`;
+    const totalGeneral = Object.values(prod).reduce((a, b) => a + b, 0);
+    const filasTotal = Object.keys(prod).sort((a, b) => a.localeCompare(b))
+      .map(n => `<tr><td>${esc(n)}</td><td class="c">${prod[n]}</td></tr>`).join("");
 
-    // (1) TOTAL POR PRODUCTO
-    h += `<tr><td colspan="3" style="background:#1a8fbe;color:#ffffff;font-weight:bold;">TOTAL POR PRODUCTO (lo que hay que comprar)</td></tr>`;
-    h += `<tr style="background:#e2e8f0;font-weight:bold;"><td>Producto</td><td>Cantidad total</td><td></td></tr>`;
-    Object.keys(prod).sort((a, b) => a.localeCompare(b)).forEach(n => {
-      h += `<tr><td>${esc(n)}</td><td style="text-align:center;">${prod[n]}</td><td></td></tr>`;
-    });
-    h += `<tr><td colspan="3"></td></tr>`;
-
-    // (2) DETALLE POR SERVICIO: cada lugar con sus cosas + subtotal.
-    h += `<tr><td colspan="3" style="background:#1a8fbe;color:#ffffff;font-weight:bold;">DETALLE POR SERVICIO (a dónde va cada cosa)</td></tr>`;
-    Object.keys(porServicio).sort((a, b) => a.localeCompare(b)).forEach(serv => {
+    const bloquesServ = Object.keys(porServicio).sort((a, b) => a.localeCompare(b)).map(serv => {
       const items = porServicio[serv].slice().sort((a, b) => a.producto.localeCompare(b.producto));
       let sub = 0; items.forEach(r => sub += parseInt(r.cantidad, 10) || 0);
-      h += `<tr><td colspan="3"></td></tr>`;
-      h += `<tr><td colspan="3" style="background:#cffafe;font-weight:bold;">${esc(serv)} — ${sub} ${sub === 1 ? "unidad" : "unidades"} en total</td></tr>`;
-      h += `<tr style="background:#f1f5f9;font-weight:bold;"><td>Producto</td><td>Cantidad</td><td>Pedido el</td></tr>`;
-      items.forEach(r => {
-        h += `<tr><td>${esc(r.producto)}</td><td style="text-align:center;">${parseInt(r.cantidad, 10) || 0}</td><td>${esc(r.fecha)}</td></tr>`;
-      });
-    });
+      const filas = items.map(r =>
+        `<tr><td>${esc(r.producto)}</td><td class="c">${parseInt(r.cantidad, 10) || 0}</td><td class="c">${esc(r.fecha)}</td></tr>`).join("");
+      return `<div class="serv">
+          <div class="serv-h">${esc(serv)} · <span>${sub} ${sub === 1 ? "unidad" : "unidades"}</span></div>
+          <table class="t"><tr class="th"><th>Producto</th><th>Cant.</th><th>Pedido el</th></tr>${filas}</table>
+        </div>`;
+    }).join("");
 
-    const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">` +
-      `<head><meta charset="utf-8"><style>` +
-      `table{border-collapse:collapse;font-family:Arial,Helvetica,sans-serif;font-size:12px;}` +
-      `td{border:1px solid #cbd5e1;padding:5px 9px;mso-number-format:"\\@";vertical-align:top;}` +
-      `</style></head><body><table>${h}</table></body></html>`;
+    const html = `<!doctype html><html lang="es"><head><meta charset="utf-8">
+<title>Materiales pedidos · ${fechaHoy}</title>
+<style>
+  :root{ --azul:#1a8fbe; --azuld:#0f5e82; --tinta:#1a2730; --linea:#cbd5e1; }
+  *{ box-sizing:border-box; margin:0; padding:0; }
+  html,body{ background:#e9eef2; }
+  body{ font-family:-apple-system,"Segoe UI",Roboto,Arial,sans-serif; color:var(--tinta); }
+  .barra{ position:sticky; top:0; display:flex; gap:10px; justify-content:center; padding:12px; background:#0f172a; }
+  .barra button{ font:600 14px/1 system-ui; padding:10px 16px; border-radius:8px; border:0; cursor:pointer; }
+  .b1{ background:var(--azul); color:#fff; } .b2{ background:#334155; color:#fff; }
+  .hoja{ max-width:800px; margin:16px auto; background:#fff; padding:28px 30px 40px; box-shadow:0 6px 24px rgba(0,0,0,.14); }
+  .top{ display:flex; justify-content:space-between; align-items:flex-end; border-bottom:3px solid var(--azul); padding-bottom:10px; margin-bottom:6px; }
+  .top img{ height:40px; }
+  .top .f{ font-size:14px; color:#475569; }
+  h1{ font-size:21px; color:var(--azuld); margin:14px 0 4px; }
+  .sec{ background:var(--azul); color:#fff; font-weight:700; font-size:14px; letter-spacing:.02em;
+        padding:8px 12px; border-radius:7px; margin:20px 0 10px; }
+  table.t{ width:100%; border-collapse:collapse; font-size:13.5px; }
+  table.t th,table.t td{ border:1px solid var(--linea); padding:6px 10px; text-align:left; }
+  table.t .th th{ background:#eef4f8; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  table.t td.c,table.t th.c{ text-align:center; white-space:nowrap; }
+  .tot-row td{ background:#f1f8fb; font-weight:700; }
+  .serv{ margin-bottom:14px; break-inside:avoid; }
+  .serv-h{ background:#e0f2fb; color:var(--azuld); font-weight:700; padding:6px 11px; border-radius:6px 6px 0 0; font-size:14px; }
+  .serv-h span{ font-weight:600; color:#1a2730; }
+  @media print{ .barra{ display:none; } html,body{ background:#fff; } .hoja{ margin:0; box-shadow:none; max-width:none; } @page{ size:A4; margin:12mm; } }
+</style></head><body>
+  <div class="barra">
+    <button class="b1" onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>
+    <button class="b2" onclick="window.close()">Cerrar</button>
+  </div>
+  <div class="hoja">
+    <div class="top">
+      <img src="${location.origin}/trapo-logo.png" alt="TRAPO" onerror="this.style.display='none'">
+      <div class="f">Fecha: <b>${fechaHoy}</b></div>
+    </div>
+    <h1>Lista de materiales pedidos</h1>
+    <div class="sec">Total por producto — lo que hay que comprar</div>
+    <table class="t">
+      <tr class="th"><th>Producto</th><th class="c">Cantidad total</th></tr>
+      ${filasTotal}
+      <tr class="tot-row"><td>TOTAL</td><td class="c">${totalGeneral}</td></tr>
+    </table>
+    <div class="sec">Detalle por servicio — a dónde va cada cosa</div>
+    ${bloquesServ}
+  </div>
+</body></html>`;
 
-    const blob = new Blob(["﻿" + html], { type: "application/vnd.ms-excel;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `materiales_pedidos_${dd}-${mm}-${hoy.getFullYear()}.xls`;
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    const w = window.open("", "_blank");
+    if (!w) { alert("El navegador bloqueó la ventana. Permití pop-ups para generar el PDF."); return; }
+    w.document.open(); w.document.write(html); w.document.close();
   }
 
 
