@@ -1087,7 +1087,22 @@
   <!-- CAMBIOS DE TURNO: aprobar/rechazar los cambios ya aceptados por el compañero -->
   <div id="admin-step-cambiosturno" style="display:none;">
     <button class="btn btn-cambiar" onclick="adminBackEmpleados()">↩ Volver</button>
-    <div class="section-title" style="margin-top:16px;">🔄 Cambios de turno</div>
+    <div class="section-title" style="margin-top:16px;">➕ Cargar un cambio de turno</div>
+    <div style="font-size:12px;color:var(--gray);font-weight:600;margin-bottom:4px;">Lo cargás vos directamente (queda aprobado, sin esperar a los empleados). Para corregir uno mal pedido, eliminalo abajo y cargá el correcto.</div>
+    <label for="act-fecha">Día del cambio</label>
+    <input type="date" id="act-fecha" onchange="onActFecha()">
+    <label for="act-emp-a">Empleado A</label>
+    <select id="act-emp-a" onchange="onActEmp('a')"><option value="">-- Elegí el día primero --</option></select>
+    <label for="act-serv-a">Servicio de A ese día</label>
+    <select id="act-serv-a"><option value="">--</option></select>
+    <label for="act-emp-b">Empleado B</label>
+    <select id="act-emp-b" onchange="onActEmp('b')"><option value="">--</option></select>
+    <label for="act-serv-b">Servicio de B ese día</label>
+    <select id="act-serv-b"><option value="">--</option></select>
+    <button class="btn btn-primary" onclick="adminCrearCambioTurno()">Cargar cambio (aprobado)</button>
+    <div id="act-msg" class="success" style="margin-top:10px;"></div>
+
+    <div class="section-title" style="margin-top:20px;">🔄 Cambios de turno</div>
     <button class="btn-refresh" onclick="loadAdminCambiosTurno()">🔄 Actualizar</button>
     <div id="admin-cambiosturno"></div>
   </div>
@@ -4886,7 +4901,12 @@
 
   // ---------- CAMBIOS DE TURNO (admin) ----------
   let adminCambiosTurnoCache = null;
-  function openAdminCambiosTurno() { adminShowStep("cambiosturno"); loadAdminCambiosTurno(); }
+  function openAdminCambiosTurno() {
+    adminShowStep("cambiosturno");
+    dtSet("act-fecha", ""); onActFecha();
+    document.getElementById("act-msg").textContent = "";
+    loadAdminCambiosTurno();
+  }
   async function loadAdminCambiosTurno() {
     const el = document.getElementById("admin-cambiosturno");
     el.innerHTML = `<div class="hist-loading">⏳ Cargando...</div>`;
@@ -4905,11 +4925,13 @@
     const orden = { "Pendiente aprobación": 0, "Pendiente aceptación": 1, "Aprobado": 2, "Rechazado": 3 };
     const sorted = recs.slice().sort((a, b) => (orden[a.estado] ?? 9) - (orden[b.estado] ?? 9));
     el.innerHTML = sorted.map(r => {
-      const acciones = r.estado === "Pendiente aprobación"
-        ? `<div style="display:flex;gap:8px;margin-top:10px;">
-             <button class="btn-mini btn-recibido" onclick="resolverCT('${r.id}','Aprobado')">✅ Aprobar</button>
-             <button class="btn-mini btn-anular" onclick="resolverCT('${r.id}','Rechazado')">❌ Rechazar</button>
-           </div>` : "";
+      const aprobar = r.estado === "Pendiente aprobación"
+        ? `<button class="btn-mini btn-recibido" onclick="resolverCT('${r.id}','Aprobado')">✅ Aprobar</button>
+           <button class="btn-mini btn-anular" onclick="resolverCT('${r.id}','Rechazado')">❌ Rechazar</button>` : "";
+      const acciones = `<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
+             ${aprobar}
+             <button class="btn-mini btn-cambiar" onclick="eliminarCT('${r.id}')">🗑️ Eliminar</button>
+           </div>`;
       return `
         <div style="border:1.5px solid var(--border);border-left:4px solid #9333ea;border-radius:12px;padding:14px 16px;margin-bottom:12px;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -4932,6 +4954,44 @@
     if (rec) { rec.estado = estado; renderAdminCambiosTurno(); }
     const j = await fetchJson({ action: "resolverCambioTurno", admin: currentUser, hash: currentHash, id, estado });
     if (j.status !== "ok") { if (rec) { rec.estado = prev; renderAdminCambiosTurno(); } alert(j.message || "No se pudo."); }
+  }
+  async function eliminarCT(id) {
+    if (!confirm("¿Eliminar este cambio de turno? (usalo para corregir uno mal cargado)")) return;
+    const j = await fetchJson({ action: "eliminarCambioTurno", admin: currentUser, hash: currentHash, id });
+    if (j.status !== "ok") { alert(j.message || "No se pudo."); return; }
+    loadAdminCambiosTurno();
+  }
+  // Form admin para cargar un cambio directo.
+  function onActFecha() {
+    const dow = dowDeIso(document.getElementById("act-fecha").value);
+    const emps = dow < 0 ? [] : Object.keys(SERVICIOS).filter(e => serviciosDeEnDow(e, dow).length);
+    const opts = `<option value="">-- Elegí --</option>` + emps.map(e => `<option value="${e}">${e}</option>`).join("");
+    document.getElementById("act-emp-a").innerHTML = opts;
+    document.getElementById("act-emp-b").innerHTML = opts;
+    document.getElementById("act-serv-a").innerHTML = `<option value="">--</option>`;
+    document.getElementById("act-serv-b").innerHTML = `<option value="">--</option>`;
+  }
+  function onActEmp(cual) {
+    const dow = dowDeIso(document.getElementById("act-fecha").value);
+    const emp = document.getElementById("act-emp-" + cual).value;
+    const servs = (dow < 0 || !emp) ? [] : serviciosDeEnDow(emp, dow);
+    document.getElementById("act-serv-" + cual).innerHTML = servs.length
+      ? servs.map(s => `<option value="${s.nombre}">${s.nombre} (${s.horario.texto})</option>`).join("")
+      : `<option value="">${emp ? "No tiene servicios ese día" : "--"}</option>`;
+  }
+  async function adminCrearCambioTurno() {
+    const fechaIso = document.getElementById("act-fecha").value;
+    const a = document.getElementById("act-emp-a").value, servA = document.getElementById("act-serv-a").value;
+    const b = document.getElementById("act-emp-b").value, servB = document.getElementById("act-serv-b").value;
+    const msg = document.getElementById("act-msg");
+    if (!fechaIso || !a || !servA || !b || !servB) { msg.className = "error"; msg.textContent = "Completá día, los dos empleados y sus servicios."; return; }
+    msg.className = "success"; msg.textContent = "Cargando...";
+    const j = await fetchJson({ action: "adminCrearCambioTurno", admin: currentUser, hash: currentHash,
+      fecha: isoToDMY(fechaIso), solicitante: a, servicio: servA, companero: b, servCompanero: servB });
+    if (j.status !== "ok") { msg.className = "error"; msg.textContent = "❌ " + (j.message || "No se pudo."); return; }
+    msg.className = "success"; msg.textContent = "✅ Cambio cargado y aprobado.";
+    dtSet("act-fecha", ""); onActFecha();
+    loadAdminCambiosTurno();
   }
 
   function renderTeRow(r) {

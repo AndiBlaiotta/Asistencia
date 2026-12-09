@@ -1665,6 +1665,40 @@ Deno.serve(async (req) => {
       return jsonOut({ status: "ok", records });
     }
 
+    // ---- ADMIN: crear un cambio de turno directo (queda Aprobado) ----
+    // Para agregar uno que los empleados no pidieron, o corregir (eliminar el mal +
+    // crear el bueno). No necesita que el compañero acepte: lo crea el admin.
+    if (p.action === "adminCrearCambioTurno" && p.solicitante && p.companero) {
+      if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
+      const solicitante = (p.solicitante || "").toString();
+      const companero = (p.companero || "").toString();
+      const fecha = (p.fecha || "").toString();
+      const servSol = (p.servicio || "").toString();
+      const servComp = (p.servCompanero || "").toString();
+      if (!esEmpleado(solicitante) || !esEmpleado(companero)) return jsonOut({ status: "error", message: "Empleado inválido" });
+      if (solicitante === companero) return jsonOut({ status: "error", message: "Tienen que ser dos empleados distintos" });
+      if (isNaN(fechaAInt(fecha))) return jsonOut({ status: "error", message: "Fecha inválida" });
+      const solServ = serviciosRegularesEnFecha(solicitante, fecha).map((s) => s.servicio);
+      const compServ = serviciosRegularesEnFecha(companero, fecha).map((s) => s.servicio);
+      if (solServ.indexOf(servSol) === -1) return jsonOut({ status: "error", message: `${solicitante} no tiene "${servSol}" ese día.` });
+      if (compServ.indexOf(servComp) === -1) return jsonOut({ status: "error", message: `${companero} no tiene "${servComp}" ese día.` });
+      const now = fechaHoraHoy();
+      await supaInsert("cambios_turno", {
+        app_id: uuid8(), solicitante, serv_solicitante: servSol, companero, serv_companero: servComp,
+        fecha, estado: "Aprobado", solicitado: now + " (admin)", aceptado: now + " (admin)", resuelto: now + " (admin)",
+      });
+      return jsonOut({ status: "ok" });
+    }
+
+    // ---- ADMIN: eliminar un cambio de turno (corregir uno mal pedido) ----
+    if (p.action === "eliminarCambioTurno" && p.id) {
+      if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
+      const existe = await supaSelect("cambios_turno", `app_id=eq.${eq(p.id)}&select=id&limit=1`);
+      if (!existe.length) return jsonOut({ status: "error", message: "Cambio no encontrado" });
+      await supaDelete("cambios_turno", `app_id=eq.${eq(p.id)}`);
+      return jsonOut({ status: "ok" });
+    }
+
     // ---- ADMIN: aprobar o rechazar un cambio de turno (ya aceptado por el compañero) ----
     if (p.action === "resolverCambioTurno" && p.id && p.estado) {
       if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
