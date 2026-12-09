@@ -784,6 +784,22 @@
     <button class="btn btn-primary" id="perm-enviar" onclick="enviarPermiso()" disabled>Pedir permiso</button>
     <div id="perm-msg" class="success" style="margin-top:10px;"></div>
 
+    <div class="section-title" style="margin-top:24px;">🔄 Cambio de turno con un compañero</div>
+    <div style="font-size:12px;color:var(--gray);font-weight:600;margin-bottom:4px;">Pedí intercambiar un turno un día puntual (mismo servicio u otro). Lo tiene que aceptar tu compañero y después aprobarlo el administrador.</div>
+    <label for="ct-fecha">Día del cambio</label>
+    <input type="date" id="ct-fecha" onchange="onCtFecha()">
+    <label for="ct-serv-mio">Mi servicio ese día</label>
+    <select id="ct-serv-mio"><option value="">-- Elegí el día primero --</option></select>
+    <label for="ct-companero">Compañero</label>
+    <select id="ct-companero" onchange="onCtCompanero()"><option value="">-- Elegí un compañero --</option></select>
+    <label for="ct-serv-comp">Servicio del compañero ese día</label>
+    <select id="ct-serv-comp"><option value="">--</option></select>
+    <button class="btn btn-primary" id="ct-enviar" onclick="enviarCambioTurno()">Pedir cambio de turno</button>
+    <div id="ct-msg" class="success" style="margin-top:10px;"></div>
+
+    <div class="section-title" style="margin-top:20px;">Mis cambios de turno</div>
+    <div id="ct-lista"><div class="hist-empty">Cargando...</div></div>
+
     <div class="section-title" style="margin-top:24px;">Mis solicitudes</div>
     <div id="vac-lista"><div class="hist-empty">Cargando...</div></div>
 
@@ -832,6 +848,7 @@
     </button>
     <div id="grp-licencias" class="admin-group" style="display:none;">
       <button class="btn btn-primary admin-sub-btn" onclick="openAdminVacaciones()">🏖️ Licencias, permisos y suplencias</button>
+      <button class="btn btn-primary admin-sub-btn" onclick="openAdminCambiosTurno()">🔄 Cambios de turno</button>
       <button class="btn btn-primary admin-sub-btn" onclick="openAdminAusencias()">🚫 Faltas / Ausencias</button>
     </div>
 
@@ -1065,6 +1082,14 @@
     <div class="section-title" style="margin-top:16px;">Tiempo extra</div>
     <button class="btn-refresh" onclick="loadAdminTiempoExtra()">🔄 Actualizar</button>
     <div id="admin-tiempoextra"></div>
+  </div>
+
+  <!-- CAMBIOS DE TURNO: aprobar/rechazar los cambios ya aceptados por el compañero -->
+  <div id="admin-step-cambiosturno" style="display:none;">
+    <button class="btn btn-cambiar" onclick="adminBackEmpleados()">↩ Volver</button>
+    <div class="section-title" style="margin-top:16px;">🔄 Cambios de turno</div>
+    <button class="btn-refresh" onclick="loadAdminCambiosTurno()">🔄 Actualizar</button>
+    <div id="admin-cambiosturno"></div>
   </div>
 
   <!-- VACACIONES: solicitudes, aprobación y asignación de suplentes -->
@@ -1406,6 +1431,10 @@
   // Coberturas ACTIVAS del empleado actual (servicios que cubre por vacaciones
   // de otro, solo durante el período). Se cargan al entrar; ver cargarCoberturas.
   let coberturasActivas = [];
+  // Cambios de turno aprobados para HOY: [{servicio, refEmpleado}] (servicio que hace
+  // el empleado + de quién es el horario de referencia). Ver cargarCambiosTurno.
+  let cambiosTurnoHoy = [];
+  let cambiosTurnoList = [];   // todos los del empleado (para la pestaña)
 
   // Permisos del empleado (todos; se filtran por hoy/aprobado al usarlos). Se
   // cargan al entrar para que calcularEstado no marque "Tarde" si hay una
@@ -1470,11 +1499,24 @@
     // El "Final de obra" genérico (carga manual de dirección) se saca de la lista:
     // ahora se ficha SOLO desde el evento que agenda el admin (finalesHoyCards),
     // que ya trae dirección y horario y aparece únicamente el día pactado.
-    return [...serviciosDe(currentUser).filter(servicioActivoHoy)
+    const base = [...serviciosDe(currentUser).filter(servicioActivoHoy)
               .filter(s => !(s.custom && s.nombre === "Final de obra")),
             ...coberturasActivas.map(servicioCubiertoObj),
             ...finalesHoyCards(),
             ...deptosFichables];
+    // Cambios de turno aprobados para HOY: el empleado hace el servicio del compañero
+    // con el HORARIO del compañero (sacado de SERVICIOS[refEmpleado]). Si ya tiene ese
+    // servicio (mismo servicio, distinto turno) se REEMPLAZA para usar el horario del
+    // otro; si no lo tiene (servicio distinto) se agrega. Así la tardanza se calcula
+    // contra el turno intercambiado.
+    (cambiosTurnoHoy || []).forEach(sw => {
+      const ref = (SERVICIOS[sw.refEmpleado] || []).find(x => x.nombre === sw.servicio);
+      const obj = { nombre: sw.servicio, dir: ref ? ref.dir : "", horario: ref ? ref.horario : null,
+        cambioTurno: true, refEmpleado: sw.refEmpleado };
+      const idx = base.findIndex(s => s.nombre === sw.servicio && !s.cobertura && !s.evento && !s.cambioTurno);
+      if (idx >= 0) base[idx] = obj; else base.push(obj);
+    });
+    return base;
   }
 
   // Deptos con limpieza agendada HOY, para los empleados de deptos (DEPTOS_PERSONAS,
@@ -1530,6 +1572,18 @@
     if (document.getElementById("screen-home").style.display !== "none" && !selectedService) {
       renderServices();
     }
+  }
+
+  // Trae los cambios de turno del empleado; los aprobados de HOY cambian el horario
+  // de referencia al fichar (ver serviciosRegistro).
+  async function cargarCambiosTurno() {
+    try {
+      const j = await fetchJson({ action: "misCambiosTurno", empleado: currentUser, hash: currentHash, fecha: fechaDMY(new Date()) });
+      cambiosTurnoHoy  = (j.status === "ok" && j.hoy) ? j.hoy : [];
+      cambiosTurnoList = (j.status === "ok" && j.records) ? j.records : [];
+    } catch (e) { cambiosTurnoHoy = []; cambiosTurnoList = []; }
+    if (document.getElementById("screen-home").style.display !== "none" && !selectedService) renderServices();
+    renderMisCambiosTurno();
   }
 
   // Suplencias asignadas al empleado (aviso con la fecha exacta a cubrir). Se
@@ -1885,6 +1939,7 @@
     cargarAusencias();
     cargarPermisosHoy();
     cargarDeptosFichables();
+    cargarCambiosTurno();
 
     // Restauro visibilidad normal de pestañas (por si quedó estado del demo admin).
     ["registrar", "materiales", "historial", "vacaciones"].forEach(t =>
@@ -2048,6 +2103,7 @@
     currentUser = currentHash = currentCoords = selectedService = null;
     adminEmpleado = adminServicio = null;
     coberturasActivas = [];
+    cambiosTurnoHoy = []; cambiosTurnoList = [];
     deptosFichables = [];
     misSuplenciasList = []; renderSuplenciasAviso();
     misFinalesList = []; renderFinalesAviso();
@@ -2122,13 +2178,14 @@
     const list = document.getElementById("service-list");
 
     list.innerHTML = servicios.map((s, i) => `
-      <button class="service-card" onclick="selectService(${i})"${s.cobertura ? ' style="border-left-color:#0071A8;"' : s.evento ? ' style="border-left-color:#ea580c;"' : ""}>
+      <button class="service-card" onclick="selectService(${i})"${s.cambioTurno ? ' style="border-left-color:#9333ea;"' : s.cobertura ? ' style="border-left-color:#0071A8;"' : s.evento ? ' style="border-left-color:#ea580c;"' : ""}>
         <div>
-          <div class="s-nombre">${s.evento ? "🏗️ " : ""}${s.nombre}</div>
+          <div class="s-nombre">${s.evento ? "🏗️ " : s.cambioTurno ? "🔄 " : ""}${s.nombre}</div>
           <div class="s-dir">${s.custom ? "✍️ Escribís la dirección al fichar" : s.dir}</div>
           ${s.horario ? `<div class="s-dir" style="color:#4f46e5;font-weight:700;margin-top:2px;">🕐 ${s.horario.texto}</div>` : ""}
           ${s.codigo ? `<div class="s-dir" style="color:#0a7d5a;font-weight:700;margin-top:2px;">🔑 Código de acceso: ${s.codigo}</div>` : ""}
           ${s.cobertura ? `<div class="s-dir" style="color:#0071A8;font-weight:700;margin-top:2px;">🔁 Cubriendo a ${s.titular} · hasta ${fechaConDia(s.hasta)}</div>` : ""}
+          ${s.cambioTurno ? `<div class="s-dir" style="color:#9333ea;font-weight:700;margin-top:2px;">🔄 Cambio de turno · horario de ${s.refEmpleado}</div>` : ""}
           ${s.evento ? `<div class="s-dir" style="color:#ea580c;font-weight:700;margin-top:2px;">🏗️ Programado para hoy</div>` : ""}
         </div>
         <span class="s-arrow">›</span>
@@ -2335,7 +2392,7 @@
     });
     if (tab === "historial")  { renderMisFaltas(); cargarMisHoras(); cargarHistorial(); }
     if (tab === "materiales") renderMaterialesTab();
-    if (tab === "vacaciones") { llenarPermServicios(); onPermTipo(); cargarMisVacaciones(); cargarMisPermisos(); }
+    if (tab === "vacaciones") { llenarPermServicios(); onPermTipo(); cargarMisVacaciones(); cargarMisPermisos(); cargarCambiosTurno(); renderMisCambiosTurno(); }
     if (tab === "supervision") { supShowView("visitas"); }
     if (tab === "deptos") {
       clienteCtx = { deptos: "emp-deptos", hist: null, fact: null, modo: "empleadoDeptos" };
@@ -2919,6 +2976,104 @@
     }
   }
 
+  // ---------- CAMBIO DE TURNO (empleado) ----------
+  // Día de la semana (0=Dom..6=Sáb) de una fecha ISO "yyyy-mm-dd".
+  function dowDeIso(iso) {
+    const m = (iso || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return -1;
+    return new Date(+m[1], +m[2] - 1, +m[3]).getDay();
+  }
+  // Servicios (con horario) que un empleado tiene ese día de la semana.
+  function serviciosDeEnDow(empleado, dow) {
+    return (SERVICIOS[empleado] || []).filter(s => s.horario && s.horario.starts && s.horario.starts[dow]);
+  }
+  function onCtFecha() {
+    const dow = dowDeIso(document.getElementById("ct-fecha").value);
+    const selMio = document.getElementById("ct-serv-mio");
+    const servs = dow < 0 ? [] : serviciosDeEnDow(currentUser, dow);
+    selMio.innerHTML = servs.length
+      ? servs.map(s => `<option value="${s.nombre}">${s.nombre} (${s.horario.texto})</option>`).join("")
+      : `<option value="">No tenés servicios ese día</option>`;
+    // Compañeros: los que tienen algún servicio ese día (menos yo).
+    const selComp = document.getElementById("ct-companero");
+    const prev = selComp.value;
+    const comps = dow < 0 ? [] : Object.keys(SERVICIOS).filter(e => e !== currentUser && serviciosDeEnDow(e, dow).length);
+    selComp.innerHTML = `<option value="">-- Elegí un compañero --</option>` +
+      comps.map(e => `<option value="${e}"${e === prev ? " selected" : ""}>${e}</option>`).join("");
+    onCtCompanero();
+  }
+  function onCtCompanero() {
+    const dow = dowDeIso(document.getElementById("ct-fecha").value);
+    const comp = document.getElementById("ct-companero").value;
+    const sel = document.getElementById("ct-serv-comp");
+    const servs = (dow < 0 || !comp) ? [] : serviciosDeEnDow(comp, dow);
+    sel.innerHTML = servs.length
+      ? servs.map(s => `<option value="${s.nombre}">${s.nombre} (${s.horario.texto})</option>`).join("")
+      : `<option value="">${comp ? "No tiene servicios ese día" : "--"}</option>`;
+  }
+  async function enviarCambioTurno() {
+    if (bloqueaPreview()) return;
+    const fechaIso = document.getElementById("ct-fecha").value;
+    const servMio  = document.getElementById("ct-serv-mio").value;
+    const companero = document.getElementById("ct-companero").value;
+    const servComp = document.getElementById("ct-serv-comp").value;
+    const msg = document.getElementById("ct-msg");
+    if (!fechaIso || !servMio || !companero || !servComp) { msg.className = "error"; msg.textContent = "Completá día, tu servicio, compañero y su servicio."; return; }
+    const btn = document.getElementById("ct-enviar");
+    btn.disabled = true; msg.className = "success"; msg.textContent = "Enviando...";
+    try {
+      const j = await fetchJson({ action: "solicitarCambioTurno", empleado: currentUser, hash: currentHash,
+        fecha: isoToDMY(fechaIso), servicio: servMio, companero, servCompanero: servComp });
+      if (j.status !== "ok") { msg.className = "error"; msg.textContent = "❌ " + (j.message || "No se pudo."); btn.disabled = false; return; }
+      msg.className = "success"; msg.textContent = `✅ Pedido enviado. Falta que ${companero} lo acepte y el admin lo apruebe.`;
+      dtSet("ct-fecha", ""); onCtFecha();
+      cargarCambiosTurno();
+    } catch (e) { msg.className = "error"; msg.textContent = "❌ " + e.message; btn.disabled = false; }
+  }
+  function ctEstadoBadge(e) {
+    if (e === "Aprobado")  return `<span class="badge badge-entrada">✅ Aprobado</span>`;
+    if (e === "Rechazado") return `<span class="badge badge-salida">Rechazado</span>`;
+    if (e === "Pendiente aprobación") return `<span class="badge badge-tarde">⏳ Falta el admin</span>`;
+    return `<span class="badge badge-sinasignar">⏳ Falta que acepte</span>`;
+  }
+  function renderMisCambiosTurno() {
+    const el = document.getElementById("ct-lista");
+    if (!el) return;
+    if (previewMode) { el.innerHTML = `<div class="hist-empty">👁️ Vista previa: no se muestran acá.</div>`; return; }
+    const recs = cambiosTurnoList || [];
+    if (!recs.length) { el.innerHTML = `<div class="hist-empty">No tenés cambios de turno.</div>`; return; }
+    el.innerHTML = recs.map(r => {
+      // Texto desde la óptica del empleado actual.
+      const yoHago = r.soyCompanero ? r.servSolicitante : r.servCompanero;
+      const otro   = r.soyCompanero ? r.solicitante : r.companero;
+      const otroHace = r.soyCompanero ? r.servCompanero : r.servSolicitante;
+      const acciones = r.esperaMiAceptacion
+        ? `<div style="display:flex;gap:8px;margin-top:10px;">
+             <button class="btn-mini btn-recibido" onclick="responderCambioTurno('${r.id}','Aceptar')">✅ Aceptar</button>
+             <button class="btn-mini btn-anular" onclick="responderCambioTurno('${r.id}','Rechazar')">❌ Rechazar</button>
+           </div>` : "";
+      return `
+        <div style="border:1.5px solid var(--border);border-left:4px solid #9333ea;border-radius:12px;padding:14px 16px;margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+            <div>
+              <div class="s-nombre">🔄 ${fechaConDia(r.fecha)}</div>
+              <div class="s-dir">${r.soyCompanero ? `${r.solicitante} te pide cambiar` : `Le pediste a ${r.companero}`}</div>
+              <div class="s-dir">Vos hacés: <b>${yoHago}</b> · ${otro} hace: <b>${otroHace}</b></div>
+            </div>
+            ${ctEstadoBadge(r.estado)}
+          </div>
+          ${acciones}
+        </div>`;
+    }).join("");
+  }
+  async function responderCambioTurno(id, respuesta) {
+    const txt = respuesta === "Aceptar" ? "aceptar" : "rechazar";
+    if (!confirm(`¿Seguro que querés ${txt} este cambio de turno?`)) return;
+    const j = await fetchJson({ action: "responderCambioTurno", empleado: currentUser, hash: currentHash, id, respuesta });
+    if (j.status !== "ok") { alert(j.message || "No se pudo."); return; }
+    cargarCambiosTurno();
+  }
+
   // ---------- CARGAR HISTORIAL DESDE SHEETS ----------
   function renderHistorial(json) {
     const el = document.getElementById("hist-content");
@@ -3205,6 +3360,7 @@
     currentUser = emp;                 // la UI de empleado lee currentUser
     selectedService = null;
     coberturasActivas = []; permisosHoy = []; misAusencias = []; misHorasCache = null; ausenciasQueue = [];
+    cambiosTurnoHoy = []; cambiosTurnoList = [];
     misSuplenciasList = []; renderSuplenciasAviso();
     misFinalesList = []; renderFinalesAviso();
     document.getElementById("preview-emp-nombre").textContent = emp;
@@ -3271,6 +3427,7 @@
     document.getElementById("admin-step-servicioglobal").style.display = step === "servicioglobal" ? "block" : "none";
     document.getElementById("admin-step-servicioslista").style.display = step === "servicioslista" ? "block" : "none";
     document.getElementById("admin-step-vacaciones").style.display = step === "vacaciones" ? "block" : "none";
+    document.getElementById("admin-step-cambiosturno").style.display = step === "cambiosturno" ? "block" : "none";
     document.getElementById("admin-step-ausencias").style.display = step === "ausencias" ? "block" : "none";
     document.getElementById("admin-step-tiempoextra").style.display = step === "tiempoextra" ? "block" : "none";
     document.getElementById("admin-step-horasextra").style.display = step === "horasextra" ? "block" : "none";
@@ -4725,6 +4882,56 @@
     if (estado === "Aprobada") return `<span class="badge badge-entrada">✅ Aprobada</span>`;
     if (estado === "Anulada")  return `<span class="badge badge-salida">Anulada</span>`;
     return `<span class="badge badge-extra">⏳ Pendiente</span>`;
+  }
+
+  // ---------- CAMBIOS DE TURNO (admin) ----------
+  let adminCambiosTurnoCache = null;
+  function openAdminCambiosTurno() { adminShowStep("cambiosturno"); loadAdminCambiosTurno(); }
+  async function loadAdminCambiosTurno() {
+    const el = document.getElementById("admin-cambiosturno");
+    el.innerHTML = `<div class="hist-loading">⏳ Cargando...</div>`;
+    try {
+      const j = await fetchJson({ action: "adminCambiosTurno", admin: currentUser, hash: currentHash });
+      if (j.status !== "ok") throw new Error(j.message || "No se pudo cargar.");
+      adminCambiosTurnoCache = j.records || [];
+      renderAdminCambiosTurno();
+    } catch (e) { el.innerHTML = `<div class="hist-empty" style="color:#ef4444;">❌ ${e.message}</div>`; }
+  }
+  function renderAdminCambiosTurno() {
+    const el = document.getElementById("admin-cambiosturno");
+    const recs = adminCambiosTurnoCache || [];
+    if (!recs.length) { el.innerHTML = `<div class="hist-empty">No hay cambios de turno.</div>`; return; }
+    // Pendientes de aprobación primero.
+    const orden = { "Pendiente aprobación": 0, "Pendiente aceptación": 1, "Aprobado": 2, "Rechazado": 3 };
+    const sorted = recs.slice().sort((a, b) => (orden[a.estado] ?? 9) - (orden[b.estado] ?? 9));
+    el.innerHTML = sorted.map(r => {
+      const acciones = r.estado === "Pendiente aprobación"
+        ? `<div style="display:flex;gap:8px;margin-top:10px;">
+             <button class="btn-mini btn-recibido" onclick="resolverCT('${r.id}','Aprobado')">✅ Aprobar</button>
+             <button class="btn-mini btn-anular" onclick="resolverCT('${r.id}','Rechazado')">❌ Rechazar</button>
+           </div>` : "";
+      return `
+        <div style="border:1.5px solid var(--border);border-left:4px solid #9333ea;border-radius:12px;padding:14px 16px;margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+            <div>
+              <div class="s-nombre">🔄 ${fechaConDia(r.fecha)}</div>
+              <div class="s-dir"><b>${r.solicitante}</b> (${r.servSolicitante}) ↔ <b>${r.companero}</b> (${r.servCompanero})</div>
+              <div class="s-dir">Ese día: ${r.solicitante} hace <b>${r.servCompanero}</b> · ${r.companero} hace <b>${r.servSolicitante}</b></div>
+            </div>
+            ${ctEstadoBadge(r.estado)}
+          </div>
+          ${acciones}
+        </div>`;
+    }).join("");
+  }
+  async function resolverCT(id, estado) {
+    const txt = estado === "Aprobado" ? "aprobar" : "rechazar";
+    if (!confirm(`¿Seguro que querés ${txt} este cambio de turno?`)) return;
+    const rec = (adminCambiosTurnoCache || []).find(r => r.id === id);
+    const prev = rec ? rec.estado : null;
+    if (rec) { rec.estado = estado; renderAdminCambiosTurno(); }
+    const j = await fetchJson({ action: "resolverCambioTurno", admin: currentUser, hash: currentHash, id, estado });
+    if (j.status !== "ok") { if (rec) { rec.estado = prev; renderAdminCambiosTurno(); } alert(j.message || "No se pudo."); }
   }
 
   function renderTeRow(r) {

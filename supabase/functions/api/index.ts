@@ -395,6 +395,24 @@ async function solicitudesVals_(): Promise<string[][]> {
       r.nota, r.creado, r.hecho_por, r.fecha_hecho, r.supervisado_por, r.fecha_supervisado]
       .map((v) => (v == null ? "" : v)));
 }
+// Cambios de turno entre compañeros (un día puntual). Estados: "Pendiente aceptación"
+// (el compañero todavía no aceptó) → "Pendiente aprobación" (aceptó, falta el admin) →
+// "Aprobado" / "Rechazado". Al aprobarse, ese día cada uno ficha el servicio del otro
+// con el horario del otro (ver misCambiosTurno + exención de faltas en detectarAusencias).
+type CambioTurno = { app_id: string; solicitante: string; serv_solicitante: string;
+  companero: string; serv_companero: string; fecha: string; estado: string;
+  solicitado: string; aceptado: string; resuelto: string };
+async function cambiosTurnoRows(): Promise<CambioTurno[]> {
+  return (await supaSelect("cambios_turno",
+    "order=id&select=app_id,solicitante,serv_solicitante,companero,serv_companero,fecha,estado,solicitado,aceptado,resuelto"))
+    .map((r) => ({
+      app_id: (r.app_id || "").toString(), solicitante: (r.solicitante || "").toString(),
+      serv_solicitante: (r.serv_solicitante || "").toString(), companero: (r.companero || "").toString(),
+      serv_companero: (r.serv_companero || "").toString(), fecha: (r.fecha || "").toString(),
+      estado: (r.estado || "").toString(), solicitado: (r.solicitado || "").toString(),
+      aceptado: (r.aceptado || "").toString(), resuelto: (r.resuelto || "").toString(),
+    }));
+}
 
 // ============================================================================
 // AUTH
@@ -788,6 +806,16 @@ async function detectarAusencias(empleado: string) {
     if (isNaN(d) || isNaN(h)) return;
     (cubierto[serv] = cubierto[serv] || []).push([d, h]);
   });
+  // Cambios de turno APROBADOS: el día del cambio, el empleado NO hizo su servicio
+  // original (lo hizo el compañero) → exento de falta en ese servicio ese día.
+  const swapExento: Record<string, boolean> = {}; // "servicio|fi"
+  (await cambiosTurnoRows()).forEach((c) => {
+    if (c.estado !== "Aprobado") return;
+    const fi = fechaAInt(c.fecha);
+    if (isNaN(fi)) return;
+    if (c.solicitante === empleado) swapExento[c.serv_solicitante + "|" + fi] = true;
+    if (c.companero === empleado) swapExento[c.serv_companero + "|" + fi] = true;
+  });
   const existentes: Record<string, boolean> = {};
   for (const r of await supaSelect("ausencias", `empleado=eq.${eq(empleado)}&select=app_id,fecha,servicio`)) {
     const serv = (r.servicio || "").toString();
@@ -816,6 +844,7 @@ async function detectarAusencias(empleado: string) {
       const rangos = cubierto[servicio];
       if (rangos && rangos.some((rg) => fi >= rg[0] && fi <= rg[1])) return;
       const key = servicio + "|" + fi;
+      if (swapExento[key]) return;                 // cambio de turno aprobado ese día
       if (entradaSet[key]) return;
       if (existentes[key]) return;
       existentes[key] = true;
@@ -1560,6 +1589,91 @@ Deno.serve(async (req) => {
         if (fechas.length) records.push({ servicio, titular, desde: r[5], hasta: r[6], fechas });
       });
       return jsonOut({ status: "ok", records });
+    }
+
+    // ==========================================================
+    // CAMBIOS DE TURNO (entre compañeros, un día puntual)
+    // ==========================================================
+
+    // ---- El empleado pide un cambio de turno con un compañero ----
+    if (p.action === "solicitarCambioTurno" && p.empleado) {
+      if (!(await checkAuth(p.empleado, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
+      const companero = (p.companero || "").toString();
+      const fecha = (p.fecha || "").toString();
+      const servMio = (p.servicio || "").toString();
+      const servComp = (p.servCompanero || "").toString();
+      if (!esEmpleado(companero)) return jsonOut({ status: "error", message: "Compañero inválido" });
+      if (companero === p.empleado) return jsonOut({ status: "error", message: "No podés cambiar turno con vos mismo" });
+      if (isNaN(fechaAInt(fecha))) return jsonOut({ status: "error", message: "Fecha inválida" });
+      const misServ = serviciosRegularesEnFecha(p.empleado, fecha).map((s) => s.servicio);
+      const compServ = serviciosRegularesEnFecha(companero, fecha).map((s) => s.servicio);
+      if (misServ.indexOf(servMio) === -1) return jsonOut({ status: "error", message: `No tenés "${servMio}" ese día.` });
+      if (compServ.indexOf(servComp) === -1) return jsonOut({ status: "error", message: `${companero} no tiene "${servComp}" ese día.` });
+      // No duplicar: un cambio activo (no rechazado) de ese mismo par/servicios/fecha.
+      const dup = (await cambiosTurnoRows()).some((c) => c.estado !== "Rechazado" && c.fecha === fecha &&
+        c.solicitante === p.empleado && c.companero === companero && c.serv_solicitante === servMio && c.serv_companero === servComp);
+      if (dup) return jsonOut({ status: "error", message: "Ya hay un cambio pedido igual para ese día." });
+      await supaInsert("cambios_turno", {
+        app_id: uuid8(), solicitante: p.empleado, serv_solicitante: servMio,
+        companero, serv_companero: servComp, fecha, estado: "Pendiente aceptación",
+        solicitado: fechaHoraHoy(), aceptado: "", resuelto: "",
+      });
+      return jsonOut({ status: "ok" });
+    }
+
+    // ---- El empleado ve sus cambios de turno (+ hoy, para inyectar al fichar) ----
+    if (p.action === "misCambiosTurno" && p.empleado) {
+      if (!(await checkAuth(p.empleado, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
+      const hoyInt = fechaAInt(p.fecha || fechaHoy());
+      const rows = (await cambiosTurnoRows()).filter((c) => c.solicitante === p.empleado || c.companero === p.empleado);
+      const records = rows.map((c) => ({
+        id: c.app_id, solicitante: c.solicitante, servSolicitante: c.serv_solicitante,
+        companero: c.companero, servCompanero: c.serv_companero, fecha: c.fecha, estado: c.estado,
+        soyCompanero: c.companero === p.empleado,
+        esperaMiAceptacion: c.estado === "Pendiente aceptación" && c.companero === p.empleado,
+      })).reverse();
+      // Para HOY aprobados: qué servicio hace el empleado y con el horario de QUIÉN.
+      const hoy: any[] = [];
+      rows.forEach((c) => {
+        if (c.estado !== "Aprobado" || fechaAInt(c.fecha) !== hoyInt) return;
+        if (c.solicitante === p.empleado) hoy.push({ servicio: c.serv_companero, refEmpleado: c.companero });
+        if (c.companero === p.empleado) hoy.push({ servicio: c.serv_solicitante, refEmpleado: c.solicitante });
+      });
+      return jsonOut({ status: "ok", records, hoy });
+    }
+
+    // ---- El compañero acepta o rechaza el cambio de turno ----
+    if (p.action === "responderCambioTurno" && p.empleado && p.id && p.respuesta) {
+      if (!(await checkAuth(p.empleado, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
+      if (["Aceptar", "Rechazar"].indexOf(p.respuesta) === -1) return jsonOut({ status: "error", message: "Respuesta inválida" });
+      const c = (await cambiosTurnoRows()).find((x) => x.app_id === p.id);
+      if (!c) return jsonOut({ status: "error", message: "Cambio no encontrado" });
+      if (c.companero !== p.empleado) return jsonOut({ status: "error", message: "Ese cambio no es tuyo para responder" });
+      if (c.estado !== "Pendiente aceptación") return jsonOut({ status: "error", message: "Ese cambio ya no está esperando tu respuesta" });
+      const nuevo = p.respuesta === "Aceptar" ? "Pendiente aprobación" : "Rechazado";
+      await supaUpdate("cambios_turno", `app_id=eq.${eq(p.id)}`, { estado: nuevo, aceptado: fechaHoraHoy() });
+      return jsonOut({ status: "ok" });
+    }
+
+    // ---- ADMIN: ver todos los cambios de turno ----
+    if (p.action === "adminCambiosTurno") {
+      if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
+      const records = (await cambiosTurnoRows()).map((c) => ({
+        id: c.app_id, solicitante: c.solicitante, servSolicitante: c.serv_solicitante,
+        companero: c.companero, servCompanero: c.serv_companero, fecha: c.fecha, estado: c.estado,
+      })).reverse();
+      return jsonOut({ status: "ok", records });
+    }
+
+    // ---- ADMIN: aprobar o rechazar un cambio de turno (ya aceptado por el compañero) ----
+    if (p.action === "resolverCambioTurno" && p.id && p.estado) {
+      if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
+      if (["Aprobado", "Rechazado"].indexOf(p.estado) === -1) return jsonOut({ status: "error", message: "Estado inválido" });
+      const c = (await cambiosTurnoRows()).find((x) => x.app_id === p.id);
+      if (!c) return jsonOut({ status: "error", message: "Cambio no encontrado" });
+      if (c.estado !== "Pendiente aprobación") return jsonOut({ status: "error", message: "El cambio todavía no lo aceptó el compañero (o ya está resuelto)" });
+      await supaUpdate("cambios_turno", `app_id=eq.${eq(p.id)}`, { estado: p.estado, resuelto: fechaHoraHoy() });
+      return jsonOut({ status: "ok" });
     }
 
     // ---- ADMIN: crear Final de obra ----

@@ -214,3 +214,23 @@ create table if not exists supervisiones (
   precision_m   text,
   creado_en     timestamptz default now()
 );
+
+-- Cambios de turno entre compañeros (un día puntual). Agregada 2026-12-09 vía
+-- Management API. Estados: "Pendiente aceptación" -> "Pendiente aprobación" ->
+-- "Aprobado" / "Rechazado".
+create table if not exists public.cambios_turno (
+  id bigint generated always as identity primary key,
+  app_id text,
+  solicitante text,
+  serv_solicitante text,
+  companero text,
+  serv_companero text,
+  fecha text,
+  estado text,
+  solicitado text,
+  aceptado text,
+  resuelto text,
+  creado_en timestamptz default now()
+);
+alter table public.cambios_turno enable row level security;
+grant all on table public.cambios_turno to service_role;
