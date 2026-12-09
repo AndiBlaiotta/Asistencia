@@ -1830,6 +1830,17 @@ Deno.serve(async (req) => {
       return jsonOut({ status: "error", message: "No hay nada para deshacer en esta limpieza." });
     }
 
+    // ---- DEPTOS: corregir el edificio/depto de una limpieza (Milagros se confundió
+    // de depto) sin perder su estado. Solo admin. El destino tiene que existir. ----
+    if (p.action === "corregirDepto" && p.id && p.edificio && p.depto) {
+      if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
+      if (!edificioConDepto(p.edificio, p.depto)) return jsonOut({ status: "error", message: "Edificio o depto destino inválido" });
+      const rows = await supaSelect("solicitudes_deptos", `app_id=eq.${eq(p.id)}&select=id&limit=1`);
+      if (!rows.length) return jsonOut({ status: "error", message: "Limpieza no encontrada" });
+      await supaUpdate("solicitudes_deptos", `app_id=eq.${eq(p.id)}`, { edificio: p.edificio, depto: p.depto });
+      return jsonOut({ status: "ok" });
+    }
+
     // ---- DEPTOS: fichables hoy por empleado de deptos ----
     if (p.action === "misDeptosFichables" && p.empleado) {
       if (!(await checkAuth(p.empleado, p.hash)) || !esDeptoPersona(p.empleado)) return jsonOut({ status: "ok", records: [] });
