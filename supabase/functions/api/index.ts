@@ -217,6 +217,18 @@ const FERIADOS_SET: Record<number, boolean> = (() => {
 })();
 const esFeriado = (fechaInt: number) => !!FERIADOS_SET[fechaInt];
 
+// Servicios con 2+ empleados asignados (según HORARIOS). En un feriado, si en uno de
+// estos servicios fue uno y el otro no, al que no fue NO se le marca falta automática:
+// queda "Feriado (a decidir)" para que el admin lo apruebe o lo pase a injustificada.
+const SERVICIOS_COMPARTIDOS: Record<string, boolean> = (() => {
+  const count: Record<string, number> = {};
+  Object.keys(HORARIOS).forEach((emp) => Object.keys(HORARIOS[emp]).forEach((s) => { count[s] = (count[s] || 0) + 1; }));
+  const set: Record<string, boolean> = {};
+  Object.keys(count).forEach((s) => { if (count[s] >= 2) set[s] = true; });
+  return set;
+})();
+const CLASIF_FERIADO_DECIDIR = "Feriado (a decidir)";
+
 // Hashes viejos (SHA-256): fallback de migración (ya públicos en git).
 const LEGACY_HASH: Record<string, string> = {
   "Maria Decimas":     "626e3c805e77eeb472c42c6be607be2af7ac5c08fd7050f278e0330fe81abf57",
@@ -816,14 +828,41 @@ async function detectarAusencias(empleado: string) {
     if (c.solicitante === empleado) swapExento[c.serv_solicitante + "|" + fi] = true;
     if (c.companero === empleado) swapExento[c.serv_companero + "|" + fi] = true;
   });
+  // FERIADOS en la ventana + servicios COMPARTIDOS del empleado: precalculo en qué
+  // "servicio|fi" fue un COMPAÑERO (otro asignado fichó) ese feriado → el que no fue
+  // queda "a decidir", no falta automática.
+  const startInt = start.getFullYear() * 10000 + (start.getMonth() + 1) * 100 + start.getDate();
+  const endInt = end.getFullYear() * 10000 + (end.getMonth() + 1) * 100 + end.getDate();
+  const feriadosVentana = FERIADOS.filter((f) => { const fi = fechaAInt(f); return !isNaN(fi) && fi >= startInt && fi <= endInt; });
+  const compañeroFue: Record<string, boolean> = {}; // "servicio|fi"
+  if (feriadosVentana.length) {
+    const servsCompartidosDelEmp = Object.keys(servHor).filter((s) => SERVICIOS_COMPARTIDOS[s]);
+    for (const serv of servsCompartidosDelEmp) {
+      const inFechas = feriadosVentana.map((f) => `"${f}"`).join(",");
+      const rows = await supaSelect("fichadas",
+        `servicio=eq.${eq(serv)}&tipo=eq.Entrada&fecha=in.(${encodeURIComponent(inFechas)})&select=empleado,fecha`);
+      rows.forEach((r) => {
+        if ((r.empleado || "").toString() === empleado) return; // tiene que ser OTRO
+        const fi = fechaAInt((r.fecha || "").toString());
+        if (!isNaN(fi)) compañeroFue[serv + "|" + fi] = true;
+      });
+    }
+  }
+  const esFeriadoDecidir = (servicio: string, fi: number) =>
+    esFeriado(fi) && SERVICIOS_COMPARTIDOS[servicio] && compañeroFue[servicio + "|" + fi];
+
   const existentes: Record<string, boolean> = {};
-  for (const r of await supaSelect("ausencias", `empleado=eq.${eq(empleado)}&select=app_id,fecha,servicio`)) {
+  for (const r of await supaSelect("ausencias", `empleado=eq.${eq(empleado)}&select=app_id,fecha,servicio,clasificacion`)) {
     const serv = (r.servicio || "").toString();
     const fiA = fechaAInt(r.fecha);
     const desdeServ = servicioDesdeInt(empleado, serv);
     if (!isNaN(desdeServ) && !isNaN(fiA) && fiA < desdeServ) {
       await supaDelete("ausencias", `app_id=eq.${eq(r.app_id)}`);
       continue;
+    }
+    // Falta de feriado 2+ ya detectada "Sin clasificar": subirla a "a decidir".
+    if ((r.clasificacion || "") === "Sin clasificar" && esFeriadoDecidir(serv, fiA)) {
+      await supaUpdate("ausencias", `app_id=eq.${eq(r.app_id)}`, { clasificacion: CLASIF_FERIADO_DECIDIR });
     }
     existentes[serv + "|" + fiA] = true;
   }
@@ -848,7 +887,8 @@ async function detectarAusencias(empleado: string) {
       if (entradaSet[key]) return;
       if (existentes[key]) return;
       existentes[key] = true;
-      nuevas.push({ app_id: uuid8(), empleado, fecha: fechaStr, servicio, motivo: "", clasificacion: "Sin clasificar", detectada: now, clasificada: "" });
+      const clasif = esFeriadoDecidir(servicio, fi) ? CLASIF_FERIADO_DECIDIR : "Sin clasificar";
+      nuevas.push({ app_id: uuid8(), empleado, fecha: fechaStr, servicio, motivo: "", clasificacion: clasif, detectada: now, clasificada: "" });
     });
   }
   if (nuevas.length) await supaInsert("ausencias", nuevas);
@@ -2112,7 +2152,10 @@ Deno.serve(async (req) => {
     if (p.action === "misAusencias" && p.empleado) {
       if (!(await checkAuth(p.empleado, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
       await detectarAusencias(p.empleado);
+      // Las de feriado "a decidir" NO se le muestran al empleado hasta que el admin
+      // resuelva (no es su falta todavía; si el admin rechaza pasa a injustificada y ahí sí).
       const records = (await supaSelect("ausencias", `empleado=eq.${eq(p.empleado)}&order=id&select=app_id,fecha,servicio,motivo,clasificacion`))
+        .filter((r) => (r.clasificacion || "") !== CLASIF_FERIADO_DECIDIR)
         .map((r) => ({ id: r.app_id, fecha: r.fecha, servicio: r.servicio, motivo: r.motivo, clasificacion: r.clasificacion }))
         .reverse();
       return jsonOut({ status: "ok", records });

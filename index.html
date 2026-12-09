@@ -4795,13 +4795,30 @@
     }
   }
 
+  const CLASIF_FERIADO_DECIDIR = "Feriado (a decidir)";
   function ausenciaBadge(c) {
     if (c === "Justificada")   return `<span class="badge badge-entrada">Justificada</span>`;
     if (c === "Injustificada") return `<span class="badge badge-salida">Injustificada</span>`;
+    if (c === CLASIF_FERIADO_DECIDIR) return `<span class="badge badge-tarde">🎌 Feriado · a decidir</span>`;
     return `<span class="badge badge-sinasignar">Sin clasificar</span>`;
   }
 
   function renderAusenciaRow(r) {
+    // Caso especial: feriado en servicio de 2+ donde fue uno solo. Vos decidís:
+    // "Aceptar" = no es falta (se borra); "No acepto" = pasa a injustificada.
+    if (r.clasificacion === CLASIF_FERIADO_DECIDIR) {
+      return `<div class="mat-item" style="flex-direction:column;align-items:stretch;border-left:3px solid #f59e0b;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <div><div class="mat-nombre">${fechaConDia(r.fecha)} · ${r.servicio}</div>
+               <div class="mat-fecha">🎌 Feriado: fue solo un compañero, este no fue. ¿Lo aceptás?</div></div>
+          ${ausenciaBadge(r.clasificacion)}
+        </div>
+        <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+          <button class="btn-mini btn-recibido" onclick="anularAus('${r.id}')">✅ Aceptar (no es falta)</button>
+          <button class="btn-mini btn-anular" onclick="clasificarAus('${r.id}','Injustificada')">❌ No acepto (falta injustificada)</button>
+        </div>
+      </div>`;
+    }
     return `<div class="mat-item" style="flex-direction:column;align-items:stretch;">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
         <div><div class="mat-nombre">${fechaConDia(r.fecha)} · ${r.servicio}</div>
@@ -4825,17 +4842,23 @@
 
     const empleados = [...new Set(records.map(r => r.empleado))].sort((a, b) => a.localeCompare(b));
     const recEmp = st.emp ? records.filter(r => r.empleado === st.emp) : records;
+    const feriadoDecidirTot = recEmp.filter(r => r.clasificacion === CLASIF_FERIADO_DECIDIR).length;
     const selectorHtml = filtroBarHtml("aus", st, { empleados, meses: mesesDeRecords(recEmp),
-      estados: [{ v: "Sin clasificar", label: "Sin clasificar" }, { v: "Justificada", label: "Justificada" }, { v: "Injustificada", label: "Injustificada" }] });
+      estados: [{ v: CLASIF_FERIADO_DECIDIR, label: "🎌 Feriado a decidir" }, { v: "Sin clasificar", label: "Sin clasificar" },
+                { v: "Justificada", label: "Justificada" }, { v: "Injustificada", label: "Injustificada" }] });
 
-    // "Sin clasificar" = todo lo que no es Justificada/Injustificada (incluye vacío).
+    // "Sin clasificar" = sin clasificar propiamente (excluye las de feriado a decidir).
     const matchEstadoAus = r => !st.estado
-      || (st.estado === "Sin clasificar" ? (r.clasificacion !== "Justificada" && r.clasificacion !== "Injustificada") : r.clasificacion === st.estado);
+      || (st.estado === "Sin clasificar"
+            ? (r.clasificacion !== "Justificada" && r.clasificacion !== "Injustificada" && r.clasificacion !== CLASIF_FERIADO_DECIDIR)
+            : r.clasificacion === st.estado);
     const recEmpEst = recEmp.filter(matchEstadoAus);
 
-    const sinClasTot = recEmp.filter(r => r.clasificacion !== "Justificada" && r.clasificacion !== "Injustificada").length;
+    const sinClasTot = recEmp.filter(r => r.clasificacion !== "Justificada" && r.clasificacion !== "Injustificada" && r.clasificacion !== CLASIF_FERIADO_DECIDIR).length;
     const totalHtml = `<div class="filtro-total">Total ${st.emp ? st.emp + " · " : ""}desde el inicio: `
-      + `<b>${recEmp.length}</b> ${recEmp.length === 1 ? "falta" : "faltas"}${sinClasTot ? ` · <b>${sinClasTot}</b> sin clasificar` : ""}</div>`;
+      + `<b>${recEmp.length}</b> ${recEmp.length === 1 ? "falta" : "faltas"}`
+      + `${feriadoDecidirTot ? ` · <b style="color:#b45309;">${feriadoDecidirTot}</b> 🎌 feriado a decidir` : ""}`
+      + `${sinClasTot ? ` · <b>${sinClasTot}</b> sin clasificar` : ""}</div>`;
 
     const recs = filtrarPeriodo(recEmpEst, st);
     if (!recs.length) {
@@ -4848,7 +4871,7 @@
     const emps = Object.keys(grupos).sort((a, b) => a.localeCompare(b));
     el.innerHTML = selectorHtml + totalHtml + emps.map(emp => {
       const rs = grupos[emp].slice().sort((a, b) => fechaKey(b.fecha) - fechaKey(a.fecha));
-      const sinClas = rs.filter(r => r.clasificacion !== "Justificada" && r.clasificacion !== "Injustificada").length;
+      const sinClas = rs.filter(r => r.clasificacion !== "Justificada" && r.clasificacion !== "Injustificada" && r.clasificacion !== CLASIF_FERIADO_DECIDIR).length;
       return `
       <div class="hist-day">
         <div class="hist-day-label">${emp} · ${rs.length} ${rs.length === 1 ? "falta" : "faltas"}${sinClas ? ` · ${sinClas} sin clasificar` : ""}</div>
