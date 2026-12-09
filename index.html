@@ -889,7 +889,10 @@
     <button class="btn btn-cambiar" onclick="adminBackEmpleados()">↩ Volver</button>
     <div class="section-title" style="margin-top:16px;">Materiales · falta comprar (total por producto)</div>
     <button class="btn-refresh" onclick="loadAdminCompras()">🔄 Actualizar</button>
-    <button class="btn btn-primary" style="margin-bottom:12px;" onclick="descargarPedidosPDF()">⬇️ Descargar lista para el distribuidor (PDF)</button>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+      <button class="btn btn-primary" style="margin:0;flex:1;min-width:200px;" onclick="descargarPedidosPDF(false)">⬇️ Solo totales (PDF)</button>
+      <button class="btn btn-primary" style="margin:0;flex:1;min-width:200px;" onclick="descargarPedidosPDF(true)">⬇️ Totales + por servicio (PDF)</button>
+    </div>
     <div id="compras-total"></div>
     <div class="section-title" style="margin-top:20px;">Ver / editar por lugar</div>
     <div style="font-size:12px;color:var(--gray);margin-bottom:8px;">Entrá a un lugar para cambiar el estado de sus productos (comprado, pedido, retirado, liberar) y la cantidad; después tocás una sola vez "Guardar cambios".</div>
@@ -7344,7 +7347,8 @@
   // (1) TOTAL POR PRODUCTO = lo que el distribuidor prepara (suma de todos los
   // servicios), y (2) DETALLE POR SERVICIO = cada lugar con sus cosas y su
   // subtotal. Usa comprasRecords (adminPedidosActivos).
-  function descargarPedidosPDF() {
+  // conDetalle=true → totales + distribución por servicio; false → solo totales.
+  function descargarPedidosPDF(conDetalle) {
     const recs = (comprasRecords || []).filter(r => r.estado === "pedido");
     if (!recs.length) { alert("No hay materiales pedidos para descargar."); return; }
 
@@ -7377,8 +7381,13 @@
         </div>`;
     }).join("");
 
+    const seccionDetalle = conDetalle ? `
+    <div class="sec">Detalle por servicio — a dónde va cada cosa</div>
+    ${bloquesServ}` : "";
+    const tituloDoc = conDetalle ? "Materiales pedidos" : "Materiales pedidos (totales)";
+
     const html = `<!doctype html><html lang="es"><head><meta charset="utf-8">
-<title>Materiales pedidos · ${fechaHoy}</title>
+<title>${tituloDoc} · ${fechaHoy}</title>
 <style>
   :root{ --azul:#1a8fbe; --azuld:#0f5e82; --tinta:#1a2730; --linea:#cbd5e1; }
   *{ box-sizing:border-box; margin:0; padding:0; }
@@ -7420,8 +7429,7 @@
       ${filasTotal}
       <tr class="tot-row"><td>TOTAL</td><td class="c">${totalGeneral}</td></tr>
     </table>
-    <div class="sec">Detalle por servicio — a dónde va cada cosa</div>
-    ${bloquesServ}
+    ${seccionDetalle}
   </div>
 </body></html>`;
 
