@@ -25,7 +25,9 @@ const EMPLEADOS = [
   "Milagros Jelvez",
 ];
 const ADMINS = ["Andrés Blaiotta", "Martín Fiorentino"];
-const SUPERVISORES = ["Alejandro Jelvez"];
+// Alejandro: supervisor + empleado (rol doble). Carlos Fiorentino (2026-12-10):
+// supervisor PURO — no está en EMPLEADOS (sin servicios de limpieza); solo supervisa.
+const SUPERVISORES = ["Alejandro Jelvez", "Carlos Fiorentino"];
 const CLIENTES = ["Milagros Salim"];
 const DEPTOS_PERSONAS = ["Alejandro Jelvez", "Milagros Jelvez"];
 
@@ -244,6 +246,9 @@ const LEGACY_HASH: Record<string, string> = {
   "Milagros Acuña":    "092af857f5f8db337c4b44375ea6672c1e80399fe86dda8708d5f58d16ce03f3",
   "Milagros Jelvez":   "1fddb120bea106ae2fc4d3e45ad39f4ed4b3717e1650dec278d64527a97a6145",
   "Milagros Salim":    "788ed3912552b40d766cbfa52a32953b6ef481985c70d3c968b69a85a87aee23",
+  // Carlos Fiorentino (supervisor): contraseña provisoria "carlos2026". La cambia sí o sí
+  // en su primer login (el fallback la marca con "cambio obligatorio").
+  "Carlos Fiorentino": "8ba4d3c492c5ed42a55a68ef0bf8da6ab3765202e9a06f25f6545ecc747e961a",
 };
 
 const esEmpleado    = (u: string) => EMPLEADOS.indexOf(u) !== -1;

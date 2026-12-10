@@ -1427,7 +1427,7 @@
   // supervisor; ve la pestaña "🔍 Supervisión"). Espejo del backend (AppsScript.gs).
   // El admin puede ver esa pestaña desde "👁️ Ver la app como un empleado" → Alejandro.
   // Servicios que NO supervisa: Acorus.
-  const SUPERVISORES = ["Alejandro Jelvez"];
+  const SUPERVISORES = ["Alejandro Jelvez", "Carlos Fiorentino"];
   // Quiénes hacen los deptos temporarios (para la planilla "Servicios y
   // domicilios"): por ahora solo Alejandro (supervisor) y Milagros Jelvez.
   const DEPTOS_PERSONAS = ["Alejandro Jelvez", "Milagros Jelvez"];
@@ -1474,6 +1474,9 @@
   ];
   const SUPERVISION_NIVELES = ["MAL", "PUEDE MEJORAR", "BIEN", "EXCELENTE", "N/A"];
   function esSupervisorFront(u) { return SUPERVISORES.indexOf(u) !== -1; }
+  // Supervisor PURO: supervisa pero NO es empleado (no tiene servicios en SERVICIOS, ej.
+  // Carlos Fiorentino). Solo ve la pestaña "🔍 Supervisión", no ficha ni pide vacaciones.
+  function esSupervisorPuroFront(u) { return esSupervisorFront(u) && !SERVICIOS[u]; }
 
   // Servicios de un empleado: los suyos + los libres (Horas Extras, Suplencias,
   // Final de obra) al final.
@@ -1963,6 +1966,7 @@
       if (s.empleado && s.hash) {
         if (s.role === "admin" && ADMINS.includes(s.empleado)) return s;
         if (s.role === "cliente" && esClienteFront(s.empleado)) return s;
+        if (s.role === "supervisor" && esSupervisorFront(s.empleado)) return s; // supervisor puro
         if (s.role !== "admin" && s.role !== "cliente" && SERVICIOS[s.empleado]) return s;
       }
     } catch (e) {}
@@ -1980,6 +1984,21 @@
     document.getElementById("screen-home").style.display  = "block";
 
     startClock();
+
+    const supPuro = esSupervisorPuroFront(nombre);
+    // Supervisor PURO (Carlos): no es empleado → solo ve "🔍 Supervisión". No carga ni
+    // muestra nada de empleado (fichar/vacaciones/etc.), que no le aplica.
+    ["registrar", "materiales", "historial", "vacaciones"].forEach(t =>
+      document.getElementById("tbtn-" + t).style.display = supPuro ? "none" : "");
+    document.getElementById("tbtn-supervision").style.display = esSupervisorFront(nombre) ? "" : "none";
+    document.getElementById("tbtn-deptos").style.display =
+      (esDeptoPersonaFront(nombre) && !esSupervisorFront(nombre)) ? "" : "none";
+
+    if (supPuro) {
+      switchTab("supervision");
+      return;
+    }
+
     getLocation();
     renderServices();
     cargarCoberturas();
@@ -1989,16 +2008,6 @@
     cargarPermisosHoy();
     cargarDeptosFichables();
     cargarCambiosTurno();
-
-    // Restauro visibilidad normal de pestañas (por si quedó estado del demo admin).
-    ["registrar", "materiales", "historial", "vacaciones"].forEach(t =>
-      document.getElementById("tbtn-" + t).style.display = "");
-    // Rol doble: si además es supervisor, muestro la pestaña "🔍 Supervisión".
-    document.getElementById("tbtn-supervision").style.display =
-      esSupervisorFront(nombre) ? "" : "none";
-    // Empleado de deptos (no supervisor, ej. Mili Jelvez): pestaña "🏢 Deptos".
-    document.getElementById("tbtn-deptos").style.display =
-      (esDeptoPersonaFront(nombre) && !esSupervisorFront(nombre)) ? "" : "none";
   }
 
   // Al abrir la app, restaurar sesión si hay una guardada.
