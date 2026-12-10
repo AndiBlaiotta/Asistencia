@@ -1444,6 +1444,28 @@
   function deptosServiciosFront() {
     return CLIENTE_EDIFICIOS_FRONT.map(e => ({ nombre: e.nombre, dir: e.nombre, custom: false, depto: true }));
   }
+  // ¿La fichada pertenece a ese edificio? Es el edificio (fichada nueva) o un depto de
+  // ese edificio (fichadas viejas "Depto X · edificio"). Así las viejas caen en la
+  // dirección correcta al revisar.
+  function fichadaDeEdificio(servicio, edificio) {
+    servicio = (servicio || "").toString();
+    return servicio === edificio || (servicio.indexOf("Depto ") === 0 && servicio.endsWith(" · " + edificio));
+  }
+  // Resumen de un día en un edificio: primera entrada, última salida y tiempo adentro.
+  function resumenEdificioDia(regs) {
+    const toMin = h => { const m = /(\d{1,2}):(\d{2})/.exec(hora24(h) || ""); return m ? (+m[1] * 60 + +m[2]) : null; };
+    const ent = [], sal = [];
+    regs.forEach(r => { const t = toMin(r.hora); if (t == null) return; if (r.tipo === "Entrada") ent.push(t); else if (r.tipo === "Salida") sal.push(t); });
+    const minEnt = ent.length ? Math.min(...ent) : null;
+    const maxSal = sal.length ? Math.max(...sal) : null;
+    if (minEnt == null && maxSal == null) return "";
+    const hhmm = m => String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
+    let s = "";
+    if (minEnt != null) s += "entró " + hhmm(minEnt);
+    if (maxSal != null) s += (s ? " · " : "") + "salió " + hhmm(maxSal);
+    if (minEnt != null && maxSal != null && maxSal > minEnt) s += ` · ⏱️ <b>${fmtMinutos(maxSal - minEnt)}</b> en el edificio`;
+    return s;
+  }
   const SERVICIOS_SIN_SUPERVISION = ["Acorus"];
   const SUPERVISION_ITEMS = [
     "Limpieza", "Baño", "Vidrios", "Exterior", "Escaleras", "Ascensor",
@@ -3916,8 +3938,11 @@
     el.innerHTML = `<div class="hist-loading">⏳ Cargando registros...</div>`;
     try {
       const records   = await adminFetchRecords();
-      const filtrados = records.filter(r => r.servicio === adminServicio.nombre);
-      renderAdminRegistros(filtrados, adminServicio.custom);
+      const esEdif    = !!adminServicio.depto;  // servicio = edificio
+      const filtrados = esEdif
+        ? records.filter(r => fichadaDeEdificio(r.servicio, adminServicio.nombre))
+        : records.filter(r => r.servicio === adminServicio.nombre);
+      renderAdminRegistros(filtrados, adminServicio.custom, esEdif);
     } catch (e) {
       el.innerHTML = `<div class="hist-empty" style="color:#ef4444;">❌ ${e.message}</div>`;
     }
@@ -3997,13 +4022,13 @@
 
   // Muestra los registros agrupados por fecha: acción, hora, dirección
   // (en Horas Extras) y ubicación GPS.
-  function renderAdminRegistros(records, mostrarDir) {
+  function renderAdminRegistros(records, mostrarDir, esEdificio) {
     const el = document.getElementById("admin-registros");
     if (!records.length) {
       el.innerHTML = `<div class="hist-empty">No hay registros para este servicio.</div>`;
       return;
     }
-    registrarFiltroRender("fich", () => renderAdminRegistros(records, mostrarDir));
+    registrarFiltroRender("fich", () => renderAdminRegistros(records, mostrarDir, esEdificio));
     const st = filtroState("fich");
     // Solo período (el empleado y el servicio ya están fijos en esta vista).
     const selectorHtml = filtroBarHtml("fich", st, { meses: mesesDeRecords(records), dow: true, dir: mostrarDir });
@@ -4019,13 +4044,18 @@
     const grupos = {};
     rec.forEach(r => { (grupos[r.fecha] = grupos[r.fecha] || []).push(r); });
 
-    el.innerHTML = selectorHtml + totalHtml + Object.entries(grupos).map(([fecha, regs]) => `
+    el.innerHTML = selectorHtml + totalHtml + Object.entries(grupos).map(([fecha, regs]) => {
+      // En vista de EDIFICIO: resumen del día (1ra entrada → última salida · tiempo).
+      const resumen = esEdificio ? resumenEdificioDia(regs) : "";
+      return `
       <div class="hist-day">
         <div class="hist-day-label">${fechaConDia(fecha)}</div>
+        ${resumen ? `<div class="hist-row" style="background:#eef6fb;"><div class="hr-hora" style="color:#0f5e82;font-weight:700;">🏢 ${resumen}</div></div>` : ``}
         ${regs.map(r => `
           <div class="hist-row ${r.tipo.toLowerCase()}">
             <div>
               <div class="hr-serv">${hora24(r.hora)}</div>
+              ${esEdificio && r.servicio && r.servicio.indexOf("Depto ") === 0 ? `<div class="hr-hora" style="color:var(--gray);">${r.servicio.split(" · ")[0]}</div>` : ``}
               ${mostrarDir && r.direccion ? `<div class="hr-hora">${r.direccion}</div>` : ``}
               ${r.motivo ? `<div class="hr-hora" style="color:#b45309;font-weight:600;">📝 ${r.motivo}</div>` : ``}
             </div>
@@ -4038,12 +4068,13 @@
               ${r.linkGPS && r.linkGPS !== "No disponible"
                 ? `<br><a href="${r.linkGPS}" target="_blank" style="font-size:11px;color:#4f46e5;">📍 Ver mapa</a>`
                 : ``}
-              ${anularBtnHtml(adminEmpleado, adminServicio.nombre, r, "fichadas")}
+              ${anularBtnHtml(adminEmpleado, r.servicio || adminServicio.nombre, r, "fichadas")}
             </div>
           </div>
         `).join("")}
       </div>
-    `).join("");
+    `;
+    }).join("");
   }
 
   // Botón "Anular" reutilizable para cualquier vista de fichadas. `r` debe
@@ -4496,6 +4527,7 @@
             <div>
               <div class="hr-serv">${r.empleado}</div>
               <div class="hr-hora">${hora24(r.hora)}${r.direccion ? " · " + r.direccion : ""}</div>
+              ${r.servicio && r.servicio.indexOf("Depto ") === 0 ? `<div class="hr-hora" style="color:var(--gray);">${r.servicio.split(" · ")[0]}</div>` : ``}
               ${r.motivo ? `<div class="hr-hora" style="color:#b45309;font-weight:600;">📝 ${r.motivo}</div>` : ``}
             </div>
             <div class="hr-right">
@@ -4506,7 +4538,7 @@
               ${r.linkGPS && r.linkGPS !== "No disponible"
                 ? `<br><a href="${r.linkGPS}" target="_blank" style="font-size:11px;color:#4f46e5;">📍 Ver mapa</a>`
                 : ``}
-              ${anularBtnHtml(r.empleado, adminSGServicio, r, "servicioglobal")}
+              ${anularBtnHtml(r.empleado, r.servicio || adminSGServicio, r, "servicioglobal")}
             </div>
           </div>
         `).join("")}

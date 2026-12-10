@@ -1222,10 +1222,17 @@ Deno.serve(async (req) => {
       if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
       // Servicios conocidos (HORARIOS + libres) o un depto de limpieza ("Depto X · edificio").
       if (!serviciosConocidos()[p.servicio] && !esFichadaDepto(p.servicio)) return jsonOut({ status: "error", message: "Servicio inválido" });
+      // Si es un EDIFICIO, traer también sus fichadas viejas por depto ("Depto X · edif").
+      let filtro = `servicio=eq.${eq(p.servicio)}`;
+      const edif = CLIENTE_EDIFICIOS.find((e) => e.nombre === p.servicio);
+      if (edif) {
+        const nombres = [p.servicio, ...edif.deptos.map((d) => `Depto ${d} · ${p.servicio}`)];
+        filtro = `servicio=in.(${encodeURIComponent(nombres.map((n) => `"${n}"`).join(","))})`;
+      }
       const data = await supaSelect("fichadas",
-        `servicio=eq.${eq(p.servicio)}&order=id&select=id,empleado,fecha,direccion,tipo,hora,latitud,longitud,estado,motivo_tardanza`);
+        `${filtro}&order=id&select=id,empleado,fecha,servicio,direccion,tipo,hora,latitud,longitud,estado,motivo_tardanza`);
       const records = data.map((r) => ({
-        fila: r.id, empleado: r.empleado, fecha: r.fecha, direccion: r.direccion, tipo: r.tipo, hora: r.hora,
+        fila: r.id, empleado: r.empleado, fecha: r.fecha, servicio: r.servicio, direccion: r.direccion, tipo: r.tipo, hora: r.hora,
         linkGPS: linkDe(r.latitud, r.longitud), estado: r.estado || "", motivo: (r.motivo_tardanza || "").toString(),
       }));
       return jsonOut({ status: "ok", records });
