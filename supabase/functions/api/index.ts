@@ -251,7 +251,14 @@ const esAdminNombre = (u: string) => ADMINS.indexOf(u) !== -1;
 const esSupervisor  = (u: string) => SUPERVISORES.indexOf(u) !== -1;
 const esCliente     = (u: string) => CLIENTES.indexOf(u) !== -1;
 const esDeptoPersona = (u: string) => DEPTOS_PERSONAS.indexOf(u) !== -1;
-const esFichadaDepto = (servicio: string) => /^Depto .+ · /.test((servicio || "").toString());
+// Fichada de deptos: desde 2026-12-10 se ficha por EDIFICIO (el nombre del servicio
+// es el edificio). Se siguen reconociendo las históricas por depto ("Depto X · edif").
+// Ambas se tratan como libres (sin tope de horario, varias por día, suman horas reales).
+const EDIFICIOS_SET = new Set(CLIENTE_EDIFICIOS.map((e) => e.nombre));
+const esFichadaDepto = (servicio: string) => {
+  const s = (servicio || "").toString();
+  return /^Depto .+ · /.test(s) || EDIFICIOS_SET.has(s);
+};
 const edificiosDeCliente = (nombre: string) => CLIENTE_EDIFICIOS.filter((e) => e.cliente === nombre);
 const edificioConDepto = (edificio: string, depto: string) =>
   CLIENTE_EDIFICIOS.find((e) => e.nombre === edificio && e.deptos.indexOf(depto) !== -1) || null;
@@ -2033,7 +2040,10 @@ Deno.serve(async (req) => {
       return jsonOut({ status: "ok" });
     }
 
-    // ---- DEPTOS: fichables hoy por empleado de deptos ----
+    // ---- DEPTOS: edificios fichables hoy por empleado de deptos ----
+    // Se ficha por EDIFICIO (no por depto): si hay alguna limpieza agendada hoy en ese
+    // edificio, aparece el edificio para fichar entrada/salida (libre, sin horario). Lo
+    // que hace en cada depto se controla aparte (supervisión + marcar "Limpio" por depto).
     if (p.action === "misDeptosFichables" && p.empleado) {
       if (!(await checkAuth(p.empleado, p.hash)) || !esDeptoPersona(p.empleado)) return jsonOut({ status: "ok", records: [] });
       const hoy = fechaAInt((p.fecha || "").toString());
@@ -2041,15 +2051,13 @@ Deno.serve(async (req) => {
       CLIENTE_EDIFICIOS.forEach((e) => { codigoPorEdificio[e.nombre] = e.codigo || ""; });
       const out: any[] = [];
       const vistos: Record<string, boolean> = {};
-      (await supaSelect("solicitudes_deptos", "estado=in.(Pendiente,Hecho)&select=edificio,depto,estado,fecha,desde,hasta")).forEach((r) => {
+      (await supaSelect("solicitudes_deptos", "estado=in.(Pendiente,Hecho)&select=edificio,fecha")).forEach((r) => {
         const edificio = (r.edificio || "").toString();
-        const depto = (r.depto || "").toString();
         if (!(edificio in codigoPorEdificio)) return;
         if (!isNaN(hoy) && fechaAInt((r.fecha || "").toString()) !== hoy) return;
-        const key = edificio + "||" + depto;
-        if (vistos[key]) return;
-        vistos[key] = true;
-        out.push({ nombre: "Depto " + depto + " · " + edificio, dir: edificio, codigo: codigoPorEdificio[edificio], desde: (r.desde || "").toString(), hasta: (r.hasta || "").toString() });
+        if (vistos[edificio]) return;
+        vistos[edificio] = true;
+        out.push({ nombre: edificio, dir: edificio, codigo: codigoPorEdificio[edificio] });
       });
       out.sort((a, b) => a.nombre.localeCompare(b.nombre));
       return jsonOut({ status: "ok", records: out });

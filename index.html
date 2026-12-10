@@ -1439,12 +1439,10 @@
     { nombre: "Ravignani 2314, Palermo", deptos: ["101", "102", "201", "202", "401", "402", "501", "502", "701"] },
     { nombre: "Av. Cordoba 4340",        deptos: ["Torre 1, 406"] }
   ];
-  // Deptos como "servicios" (mismo nombre con que se fichan: "Depto X · edificio").
+  // Edificios como "servicios" para las vistas de admin (se ficha por edificio; el
+  // nombre del servicio ES el edificio, igual que en misDeptosFichables).
   function deptosServiciosFront() {
-    const out = [];
-    CLIENTE_EDIFICIOS_FRONT.forEach(e => e.deptos.forEach(d =>
-      out.push({ nombre: "Depto " + d + " · " + e.nombre, dir: e.nombre, custom: false, depto: true })));
-    return out;
+    return CLIENTE_EDIFICIOS_FRONT.map(e => ({ nombre: e.nombre, dir: e.nombre, custom: false, depto: true }));
   }
   const SERVICIOS_SIN_SUPERVISION = ["Acorus"];
   const SUPERVISION_ITEMS = [
@@ -1563,14 +1561,10 @@
       const j = await fetchJson({ action: "misDeptosFichables", empleado: currentUser,
         hash: currentHash, fecha: fechaDMY(new Date()) });
       const recs = (j.status === "ok" && j.records) ? j.records : [];
-      const dow = new Date().getDay();
-      // Se arma como servicio con HORARIO PACTADO: starts (entrada) + finPactado
-      // (salida). Así calcularEstado marca "Tarde" en la entrada y
-      // calcularEstadoSalida marca la salida fuera de hora (ver fichar).
+      // Se ficha por EDIFICIO, como servicio LIBRE: entrada/salida a cualquier hora,
+      // sin tardanza. Lo que hace en cada depto se controla aparte (supervisión).
       deptosFichables = recs.map(r => ({
-        nombre: r.nombre, dir: r.dir, codigo: r.codigo || "", depto: true,
-        finPactado: r.hasta || "",
-        horario: r.desde ? { texto: r.desde + (r.hasta ? "–" + r.hasta : ""), starts: { [dow]: r.desde } } : null
+        nombre: r.nombre, dir: r.dir, codigo: r.codigo || "", depto: true
       }));
     } catch (e) { deptosFichables = []; }
     if (document.getElementById("screen-home").style.display !== "none" && !selectedService) {
