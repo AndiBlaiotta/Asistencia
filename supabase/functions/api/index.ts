@@ -1213,7 +1213,8 @@ Deno.serve(async (req) => {
     // ---- SERVICIO GLOBAL: todas las fichadas de un servicio ----
     if (p.action === "adminServicioGlobal" && p.servicio) {
       if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
-      if (!serviciosConocidos()[p.servicio]) return jsonOut({ status: "error", message: "Servicio inválido" });
+      // Servicios conocidos (HORARIOS + libres) o un depto de limpieza ("Depto X · edificio").
+      if (!serviciosConocidos()[p.servicio] && !esFichadaDepto(p.servicio)) return jsonOut({ status: "error", message: "Servicio inválido" });
       const data = await supaSelect("fichadas",
         `servicio=eq.${eq(p.servicio)}&order=id&select=id,empleado,fecha,direccion,tipo,hora,latitud,longitud,estado,motivo_tardanza`);
       const records = data.map((r) => ({

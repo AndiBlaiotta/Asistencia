@@ -1431,6 +1431,21 @@
   // Quiénes hacen los deptos temporarios (para la planilla "Servicios y
   // domicilios"): por ahora solo Alejandro (supervisor) y Milagros Jelvez.
   const DEPTOS_PERSONAS = ["Alejandro Jelvez", "Milagros Jelvez"];
+  // Espejo (front) de CLIENTE_EDIFICIOS del backend: edificios + deptos de limpieza.
+  // Se usa SOLO en las vistas de admin (fichada manual, revisión por servicio) para
+  // que los deptos aparezcan como servicios de las personas de deptos (que no tienen
+  // servicios fijos en SERVICIOS). Cambiar = tocar los dos (acá y en el backend).
+  const CLIENTE_EDIFICIOS_FRONT = [
+    { nombre: "Ravignani 2314, Palermo", deptos: ["101", "102", "201", "202", "401", "402", "501", "502", "701"] },
+    { nombre: "Av. Cordoba 4340",        deptos: ["Torre 1, 406"] }
+  ];
+  // Deptos como "servicios" (mismo nombre con que se fichan: "Depto X · edificio").
+  function deptosServiciosFront() {
+    const out = [];
+    CLIENTE_EDIFICIOS_FRONT.forEach(e => e.deptos.forEach(d =>
+      out.push({ nombre: "Depto " + d + " · " + e.nombre, dir: e.nombre, custom: false, depto: true })));
+    return out;
+  }
   const SERVICIOS_SIN_SUPERVISION = ["Acorus"];
   const SUPERVISION_ITEMS = [
     "Limpieza", "Baño", "Vidrios", "Exterior", "Escaleras", "Ascensor",
@@ -3794,7 +3809,8 @@
       }
     } catch (e) { /* si falla, se muestran solo los propios */ }
 
-    adminServiciosActual = [...serviciosDe(adminEmpleado), ...cubiertos];
+    adminServiciosActual = [...serviciosDe(adminEmpleado), ...cubiertos,
+      ...(esDeptoPersonaFront(adminEmpleado) ? deptosServiciosFront() : [])];
     listEl.innerHTML = adminServiciosActual.map((s, idx) => `
       <button class="service-card" onclick="adminSelectServicio(${idx})"${s.cobertura ? ' style="border-left-color:#0071A8;"' : ""}>
         <div>
@@ -4392,7 +4408,7 @@
       if (!vistos[s.nombre]) { vistos[s.nombre] = true; lista.push(s); }
     }));
     lista.sort((a, b) => a.nombre.localeCompare(b.nombre));
-    return lista.concat(SERVICIOS_EXTRA);
+    return lista.concat(SERVICIOS_EXTRA, deptosServiciosFront());
   }
 
   function openAdminServiciosLista() {
@@ -5804,6 +5820,7 @@
     servSel.innerHTML = `<option value="">⏳ Cargando servicios...</option>`;
     cfServicios = [
       ...(SERVICIOS[emp] || []).filter(s => !s.pausado).map(s => ({ nombre: s.nombre, dir: s.dir, custom: false })),
+      ...(esDeptoPersonaFront(emp) ? deptosServiciosFront() : []),
       ...SERVICIOS_EXTRA.map(s => ({ nombre: s.nombre, dir: "", custom: true }))
     ];
     try {
