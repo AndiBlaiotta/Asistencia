@@ -678,6 +678,7 @@
     <div class="sup-subtabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">
       <button class="btn btn-primary" style="flex:1;min-width:120px;margin:0;" onclick="supShowView('visitas')">📝 Visitas</button>
       <button class="btn btn-primary" style="flex:1;min-width:120px;margin:0;" onclick="supShowView('materiales')">🚚 Retirar materiales</button>
+      <button class="btn btn-primary" style="flex:1;min-width:120px;margin:0;" onclick="supShowView('finales')">🏗️ Finales de obra</button>
       <button class="btn btn-primary" style="flex:1;min-width:120px;margin:0;" onclick="supShowView('fichadas')">🕐 Fichadas</button>
       <button class="btn btn-primary" style="flex:1;min-width:120px;margin:0;" onclick="supShowView('deptos')">🏢 Deptos</button>
     </div>
@@ -703,6 +704,14 @@
       <textarea id="sup-obs" rows="3" placeholder="Ej: faltan trapos, el baño quedó impecable..." style="width:100%;"></textarea>
       <button class="btn btn-entrada" id="sup-guardar" onclick="guardarSupervision()">✅ Guardar visita</button>
       <div id="sup-form-msg" class="success" style="margin-top:10px;"></div>
+    </div>
+
+    <!-- Finales de obra para supervisar -->
+    <div id="sup-view-finales" style="display:none;">
+      <div class="section-title">Finales de obra para supervisar</div>
+      <div style="font-size:12px;color:var(--gray);margin-bottom:8px;">Visitá el final de obra y puntualo con la misma checklist. Verde = ya supervisado.</div>
+      <button class="btn-refresh" onclick="cargarSupFinales()">🔄 Actualizar</button>
+      <div id="sup-finales-list"><div class="hist-loading">⏳ Cargando...</div></div>
     </div>
 
     <!-- Materiales para retirar -->
@@ -2494,11 +2503,12 @@
   }
 
   function supShowView(view) {
-    ["visitas", "form", "materiales", "fichadas", "deptos"].forEach(v => {
+    ["visitas", "form", "finales", "materiales", "fichadas", "deptos"].forEach(v => {
       const el = document.getElementById("sup-view-" + v);
       if (el) el.style.display = v === view ? "block" : "none";
     });
     if (view === "visitas")    cargarSupVisitas();
+    if (view === "finales")    cargarSupFinales();
     if (view === "materiales") cargarSupComprados();
     if (view === "fichadas")   initSupFichadas();
     if (view === "deptos") {
@@ -2584,6 +2594,66 @@
     supShowView("form");
   }
 
+  // ---- Finales de obra (supervisor) ----
+  let supFinalesCache = [];
+  async function cargarSupFinales() {
+    const el = document.getElementById("sup-finales-list");
+    el.innerHTML = `<div class="hist-loading">⏳ Cargando...</div>`;
+    try {
+      const j = await fetchJson({ action: "supFinalesObra", ...supAuth() });
+      if (j.status !== "ok") throw new Error(j.message || "No se pudo cargar.");
+      supFinalesCache = j.records || [];
+      renderSupFinales();
+    } catch (e) {
+      el.innerHTML = `<div class="hist-empty" style="color:#ef4444;">❌ ${e.message}</div>`;
+    }
+  }
+  function renderSupFinales() {
+    const el = document.getElementById("sup-finales-list");
+    const recs = supFinalesCache || [];
+    if (!recs.length) { el.innerHTML = `<div class="hist-empty">No hay finales de obra en el período.</div>`; return; }
+    const pend = recs.filter(r => !r.supervisado).length;
+    el.innerHTML = `
+      <div class="filtro-total"><b>${recs.length - pend}</b> supervisados · <b>${pend}</b> pendientes</div>
+      ${recs.map((r, i) => {
+        const hor = (r.inicio && r.fin) ? r.inicio + "–" + r.fin : "";
+        const emp = (r.empleados && r.empleados.length) ? r.empleados.join(", ") : "Sin asignar";
+        return `
+        <div class="hist-row ${r.supervisado ? "" : "salida"}">
+          <div>
+            <div class="hr-serv">${r.supervisado ? "✅" : "🔴"} ${r.tipo}</div>
+            <div class="hr-hora">📅 ${fechaConDia(r.fecha)}${hor ? " · 🕐 " + hor : ""}</div>
+            <div class="hr-hora">📍 ${r.direccion || "—"}</div>
+            <div class="hr-hora">👤 ${emp}</div>
+          </div>
+          <button class="btn-mini btn-pedir" onclick="startSupFinal(${i})">${r.supervisado ? "Supervisar otra vez" : "Supervisar"}</button>
+        </div>`;
+      }).join("")}`;
+  }
+  function startSupFinal(idx) {
+    const r = (supFinalesCache || [])[idx];
+    if (!r) return;
+    const hor = (r.inicio && r.fin) ? r.inicio + "–" + r.fin : "";
+    const emp = (r.empleados && r.empleados.length) ? r.empleados.join(", ") : "Sin asignar";
+    // supFormServicio.nombre = la CLAVE del final (así guardarSupervision la usa como servicio).
+    supFormServicio = { nombre: r.clave, dir: r.direccion, volverA: "finales" };
+    document.getElementById("sup-form-serv").textContent = `${r.tipo} · ${fechaConDia(r.fecha)}`;
+    document.getElementById("sup-form-dir").innerHTML = `👤 ${emp}${hor ? " · 🕐 " + hor : ""}<br>📍 ${r.direccion || "—"}`;
+    document.getElementById("sup-obs").value = "";
+    document.getElementById("sup-form-msg").textContent = "";
+    document.getElementById("sup-checklist").innerHTML = SUPERVISION_ITEMS.map((it, i) => `
+      <div style="margin:10px 0;">
+        <div style="font-weight:600;font-size:14px;margin-bottom:4px;">${it}</div>
+        <div class="sup-niveles" data-item="${i}" style="display:flex;gap:4px;flex-wrap:wrap;">
+          ${SUPERVISION_NIVELES.map(nv => `<button type="button" class="btn-mini sup-nivel" data-nivel="${nv}" onclick="supPickNivel(${i}, this)">${nv}</button>`).join("")}
+        </div>
+      </div>`).join("");
+    getLocation();
+    updateSupLoc();
+    [800, 2000, 4000].forEach(ms => setTimeout(updateSupLoc, ms));
+    supShowView("form");
+  }
+
   function supPickNivel(itemIdx, btn) {
     const cont = document.querySelector('.sup-niveles[data-item="' + itemIdx + '"]');
     if (!cont) return;
@@ -2624,9 +2694,10 @@
         lat: currentCoords.lat, lon: currentCoords.lon, precision: currentCoords.acc
       });
       if (j.status !== "ok") throw new Error(j.message || "No se pudo guardar.");
-      msg.className = "success"; msg.textContent = "✅ Visita registrada.";
+      msg.className = "success"; msg.textContent = "✅ Supervisión registrada.";
       supVisitasCache = null;
-      setTimeout(() => supShowView("visitas"), 900);
+      const volver = (supFormServicio && supFormServicio.volverA) || "visitas";
+      setTimeout(() => supShowView(volver), 900);
     } catch (e) {
       msg.className = "error"; msg.textContent = "❌ " + e.message;
     } finally {

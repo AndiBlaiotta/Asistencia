@@ -1454,6 +1454,30 @@ Deno.serve(async (req) => {
       return jsonOut({ status: "ok", records: await leerSupervisiones(0), items: SUPERVISION_ITEMS });
     }
 
+    // ---- SUPERVISOR: finales de obra a supervisar (ventana ±, con si ya se puntuó) ----
+    // El supervisor visita el final de obra y lo puntúa con la misma checklist (vía
+    // registrarSupervision, con servicio = clave del final "Final de obra · dir · fecha").
+    if (p.action === "supFinalesObra") {
+      if (!(await checkSupervisor(p.usuario, p.hash)) && !(await checkAdmin(p.admin || p.usuario, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
+      const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+      const desdeInt = (() => { const d = new Date(hoy.getTime() - 45 * 86400000); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); })();
+      // Supervisiones ya hechas: set de "servicio" (para saber cuáles finales ya se puntuaron).
+      const yaSup = new Set((await supaSelect("supervisiones", "select=servicio")).map((r) => (r.servicio || "").toString()));
+      const records = (await supaSelect("finales_obra", "select=app_id,fecha,inicio,fin,direccion,empleados,tipo"))
+        .map((r) => {
+          const fecha = (r.fecha || "").toString();
+          const clave = "Final de obra · " + (r.direccion || "") + " · " + fecha;
+          return {
+            id: r.app_id, fecha, inicio: r.inicio, fin: r.fin, direccion: r.direccion,
+            empleados: (r.empleados || "").toString().split("|").map((s: string) => s.trim()).filter(Boolean),
+            tipo: (r.tipo || "Final de obra").toString(), clave, supervisado: yaSup.has(clave),
+          };
+        })
+        .filter((r) => { const fi = fechaAInt(r.fecha); return !isNaN(fi) && fi >= desdeInt; });
+      records.sort((a, b) => fechaAInt(b.fecha) - fechaAInt(a.fecha));
+      return jsonOut({ status: "ok", records });
+    }
+
     // ---- SUPERVISOR/ADMIN: materiales comprados listos para retirar ----
     if (p.action === "supMaterialesComprados") {
       if (!(await checkSupervisor(p.usuario, p.hash)) && !(await checkAdmin(p.admin || p.usuario, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
