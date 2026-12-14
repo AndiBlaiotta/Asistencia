@@ -5463,6 +5463,23 @@
   function novedadesFiltradas(r, st) {
     return { dias: filtrarPeriodo(r.dias || [], st) };
   }
+  // Conteo por empleado (según el período elegido): días trabajados reales + ausencias
+  // separadas en justificadas / injustificadas (+ sin clasificar/pendientes).
+  function resumenNovedades(r, st) {
+    const trab = filtrarPeriodo(r.trabajados || [], st).length;
+    const aus  = filtrarPeriodo(r.ausencias || [], st);
+    const just = aus.filter(a => a.clasificacion === "Justificada").length;
+    const inj  = aus.filter(a => a.clasificacion === "Injustificada").length;
+    const sinClas = aus.length - just - inj; // sin clasificar + feriado a decidir
+    return { trab, just, inj, sinClas, totalAus: aus.length };
+  }
+  function resumenNovedadesHtml(rs) {
+    return `✅ <b>Días trabajados:</b> ${rs.trab} &nbsp;·&nbsp; `
+      + `🚫 <b>Ausencias:</b> ${rs.totalAus} `
+      + `(<span style="color:#16a34a;">${rs.just} justificada${rs.just === 1 ? "" : "s"}</span>, `
+      + `<span style="color:#dc2626;">${rs.inj} injustificada${rs.inj === 1 ? "" : "s"}</span>`
+      + `${rs.sinClas ? ` · <span style="color:#b45309;">${rs.sinClas} sin clasificar</span>` : ""})`;
+  }
 
   function renderAdminNovedades() {
     const el = document.getElementById("admin-novedades");
@@ -5480,11 +5497,14 @@
 
     const cuerpo = recEmp.map(r => {
       const nf = novedadesFiltradas(r, st);
+      const rs = resumenNovedades(r, st);
+      const resumenRow = `<div class="hist-row" style="background:#eef6fb;"><div><div class="hr-hora" style="color:#0f5e82;">${resumenNovedadesHtml(rs)}</div></div></div>`;
       if (!nf.dias.length) {
         return `
         <div class="hist-day">
           <div class="hist-day-label">${r.empleado}</div>
-          <div class="hist-row"><div><div class="hr-hora" style="color:var(--gray);font-weight:600;">Sin novedades</div></div></div>
+          ${resumenRow}
+          <div class="hist-row"><div><div class="hr-hora" style="color:var(--gray);font-weight:600;">Sin otras novedades</div></div></div>
         </div>`;
       }
       const filasDias = nf.dias.map(d => {
@@ -5515,6 +5535,7 @@
       return `
         <div class="hist-day">
           <div class="hist-day-label">${r.empleado}</div>
+          ${resumenRow}
           ${filasDias}
         </div>`;
     }).join("");
@@ -5706,8 +5727,15 @@
 
       rows.push([{ v: "👤 " + r.empleado, s: stBand }]);
       merges.push("A" + rows.length + ":" + _colName(nCols - 1) + rows.length);
+      // Resumen: días trabajados reales + ausencias (justificadas / injustificadas).
+      const rs = resumenNovedades(r, st);
+      const resumenTxt = `Días trabajados: ${rs.trab}   ·   Ausencias: ${rs.totalAus} `
+        + `(${rs.just} justificada${rs.just === 1 ? "" : "s"}, ${rs.inj} injustificada${rs.inj === 1 ? "" : "s"}`
+        + `${rs.sinClas ? `, ${rs.sinClas} sin clasificar` : ""})`;
+      rows.push([{ v: resumenTxt, s: S.style({ bold: true, bg: "EEF6FB", color: "0F5E82" }) }]);
+      merges.push("A" + rows.length + ":" + _colName(nCols - 1) + rows.length);
       if (!filas.length) {
-        rows.push([{ v: "Sin novedades en el período", s: txt() }]);
+        rows.push([{ v: "Sin otras novedades en el período", s: txt() }]);
         merges.push("A" + rows.length + ":" + _colName(nCols - 1) + rows.length);
         return;
       }

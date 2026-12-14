@@ -1075,7 +1075,19 @@ async function novedadesDe(empleado: string) {
     }
   });
   dias.sort((a, b) => a.fi - b.fi);
-  return { dias };
+  // Conteo de DÍAS TRABAJADOS reales (fechas distintas con alguna Entrada fichada).
+  const diasTrab: Record<string, string> = {}; // fecha -> fecha (dedup)
+  data.forEach((row) => {
+    if ((row[3] || "").toString() === "Entrada") {
+      const f = fmtCell(row[0]);
+      if (!isNaN(fechaAInt(f))) diasTrab[f] = f;
+    }
+  });
+  const trabajados = Object.keys(diasTrab).map((f) => ({ fecha: f }));
+  // Ausencias (para el conteo justificadas/injustificadas, filtrable por período).
+  const ausencias = (await supaSelect("ausencias", `empleado=eq.${eq(empleado)}&select=fecha,clasificacion`))
+    .map((r) => ({ fecha: (r.fecha || "").toString(), clasificacion: (r.clasificacion || "").toString() }));
+  return { dias, trabajados, ausencias };
 }
 
 // ---- Tiempo extra por fichada ----
@@ -1219,7 +1231,7 @@ Deno.serve(async (req) => {
         status: "ok",
         records: await Promise.all(EMPLEADOS.map(async (e) => {
           const n = await novedadesDe(e);
-          return { empleado: e, contrato: horasContratoSemanal(e), dias: n.dias };
+          return { empleado: e, contrato: horasContratoSemanal(e), dias: n.dias, trabajados: n.trabajados, ausencias: n.ausencias };
         })),
       }));
     }
