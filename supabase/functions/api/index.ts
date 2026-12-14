@@ -40,6 +40,8 @@ const CLIENTE_EDIFICIOS = [
     deptos: ["101", "102", "201", "202", "401", "402", "501", "502", "701"] },
   { cliente: "Milagros Salim", nombre: "Av. Cordoba 4340", codigo: "",
     deptos: ["Torre 1, 406"] },
+  { cliente: "Milagros Salim", nombre: "Juana Manso 1551", codigo: "",
+    deptos: ["Torre B, 208 B", "Torre B, 210 B"] },
 ];
 const CHECKLIST_DEPTO = [
   { clave: "Baño",                          detalle: "Limpieza completa y desinfección.", diario: true },
