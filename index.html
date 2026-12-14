@@ -5563,11 +5563,12 @@
   }
   // Color (fondo + texto) de la celda "Tipo" según la categoría de la novedad.
   function novCategoria(tipo, detalle) {
+    // Colores bien distintos entre sí: verde / rojo / azul / violeta.
     const t = ((tipo || "") + " " + (detalle || "")).toLowerCase();
-    if (/no trabaj/.test(t))   return { bg: "#fdecea", fg: "#b91c1c", lbl: "Feriado no trabajado" };
-    if (/horas extra/.test(t)) return { bg: "#fef3c7", fg: "#92400e", lbl: "Horas extra" };
-    if (/domingo/.test(t))     return { bg: "#dbeafe", fg: "#1e40af", lbl: "Domingo" };
-    return { bg: "#ffedd5", fg: "#9a3412", lbl: "Feriado" }; // feriado trabajado
+    if (/no trabaj/.test(t))   return { bg: "#fecaca", fg: "#991b1b", lbl: "Feriado no trabajado" }; // rojo
+    if (/horas extra/.test(t)) return { bg: "#ddd6fe", fg: "#5b21b6", lbl: "Horas extra" };          // violeta
+    if (/domingo/.test(t))     return { bg: "#bfdbfe", fg: "#1e40af", lbl: "Domingo" };              // azul
+    return { bg: "#bbf7d0", fg: "#065f46", lbl: "Feriado trabajado" };                               // verde
   }
 
   // ===== Generador de XLSX nativo (OOXML) en JS puro, sin librerías =====
@@ -5670,9 +5671,18 @@
     const periodoTxt = st.periodo === "all" ? "Todos los meses" : mesLabel(st.periodo);
     rows.push([{ v: `Planilla de novedades${st.emp ? " · " + st.emp : ""} · ${periodoTxt}`, s: stTitle }]);
     merges.push("A1:" + _colName(nCols - 1) + "1");
-    const legendCats = [["#ffedd5", "#9a3412", "Feriado trabajado"], ["#fdecea", "#b91c1c", "Feriado no trabajado"],
-      ["#dbeafe", "#1e40af", "Domingo"], ["#fef3c7", "#92400e", "Horas extra"]];
-    rows.push(legendCats.map(l => ({ v: l[2], s: S.style({ bold: true, bg: hex(l[0]), color: hex(l[1]) }) })));
+    // Referencias de colores: bloque VERTICAL y separado, para que NO se confunda con
+    // los encabezados de columna. El color pinta la celda de la columna "Tipo".
+    const stRefTtl = S.style({ bold: true, bg: "EEF2F7", color: "475569", align: "left" });
+    rows.push([{ v: "Referencias — estos colores pintan la celda de la columna «Tipo»:", s: stRefTtl }]);
+    merges.push("A2:" + _colName(nCols - 1) + "2");
+    const legendCats = [["#bbf7d0", "#065f46", "Feriado trabajado"], ["#fecaca", "#991b1b", "Feriado no trabajado"],
+      ["#bfdbfe", "#1e40af", "Domingo"], ["#ddd6fe", "#5b21b6", "Horas extra"]];
+    legendCats.forEach(l => {
+      rows.push([{ v: "   " + l[2], s: S.style({ bold: true, bg: hex(l[0]), color: hex(l[1]) }) }]);
+      merges.push("A" + rows.length + ":C" + rows.length);
+    });
+    rows.push([{ v: "", s: txt() }]); // fila en blanco separadora
     rows.push(colNames.map(c => ({ v: c, s: stHead })));
 
     recEmp.forEach(r => {
@@ -5721,7 +5731,7 @@
       });
     });
 
-    const sheet = _buildSheet(rows, merges, [13, 12, 11, 20, 18, 8, 8, 26, 8], 3);
+    const sheet = _buildSheet(rows, merges, [13, 12, 11, 20, 18, 8, 8, 26, 8], 8);
     const bytes = _buildXlsx(sheet, S.xml());
     const blob = new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
     const url = URL.createObjectURL(blob);
