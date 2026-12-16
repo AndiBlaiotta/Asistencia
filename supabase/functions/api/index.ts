@@ -1061,12 +1061,24 @@ async function novedadesDe(empleado: string) {
   const ausDesdeN = fechaAInt(AUSENCIAS_DESDE);
   let pisoN = isNaN(ausDesdeN) ? -Infinity : ausDesdeN;
   if (!isNaN(altaIntN)) pisoN = Math.max(pisoN, altaIntN);
+  // El contador necesita VER TODOS los feriados del mes (no solo los trabajados),
+  // con la aclaración de si lo trabajó o no. Por eso se emite una fila por CADA
+  // feriado del período, incluso los que no le tocaban al empleado (franco):
+  //   - tenía agenda y fichó todos           → trabajado
+  //   - tenía agenda y faltó alguno           → noTrabajado (faltó: …)
+  //   - NO tenía agenda pero igual fichó algo → trabajado (extra)
+  //   - NO tenía agenda y no fichó            → sinAgenda (no le correspondía)
   FERIADOS.forEach((fstr) => {
     const fi = fechaAInt(fstr);
     if (isNaN(fi) || fi < pisoN || fi >= hoyIntN) return;
-    const servs = serviciosRegularesEnFecha(empleado, fstr);
-    if (!servs.length) return;
     const mesF2 = mesDeFechaStr(fstr);
+    const servs = serviciosRegularesEnFecha(empleado, fstr);
+    if (!servs.length) {
+      const trabajo = (realMin[fi] || 0) > 0;
+      dias.push({ mes: mesF2, fecha: fstr, fi, servicio: "", tipo: "Feriado",
+        trabajado: trabajo, sinAgenda: !trabajo, minutos: realMin[fi] || 0 });
+      return;
+    }
     const faltan = servs.filter((sv) => !entradaSet[sv.servicio + "|" + fi]);
     if (faltan.length === 0) {
       dias.push({ mes: mesF2, fecha: fstr, fi, servicio: servs.map((s) => s.servicio).join(", "), tipo: "Feriado", trabajado: true, minutos: realMin[fi] || 0 });
