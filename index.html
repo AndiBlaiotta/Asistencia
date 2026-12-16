@@ -1306,6 +1306,16 @@
   </div>
 </div>
 
+<!-- ==================== MODAL: ALERTA CUBRE EDREDÓN (cada 15 días) ==================== -->
+<div id="modal-cubre" class="modal-overlay" style="display:none;">
+  <div class="modal-box" style="text-align:center;border-top:5px solid #f59e0b;">
+    <div style="font-size:42px;line-height:1;">🛏️</div>
+    <div class="modal-title" style="color:#b45309;">¡Toca limpiar el CUBRE EDREDÓN!</div>
+    <div class="modal-sub" id="modal-cubre-sub" style="line-height:1.5;"></div>
+    <button class="btn btn-primary" style="margin-top:14px;" onclick="cerrarAlertaCubre()">Entendido 👍</button>
+  </div>
+</div>
+
 <!-- ==================== MODAL: CORREGIR DEPTO DE UNA LIMPIEZA ==================== -->
 <div id="modal-corregir" class="modal-overlay" style="display:none;">
   <div class="modal-box modal-scroll">
@@ -7330,10 +7340,23 @@
         tareas: tareas.join("|")
       });
       if (j.status !== "ok") { msg.className = "error"; msg.textContent = j.message || "No se pudo."; return; }
+      const cubre = j.cubreEdredon;
+      const depto = solModal.depto;
       cerrarSolicitudModal();
       loadClienteDeptos();
+      if (cubre && cubre.alerta) mostrarAlertaCubre(cubre, edificio, depto, fecha);
     } catch (e) { msg.className = "error"; msg.textContent = "❌ " + e.message; }
   }
+
+  // Alerta periódica de limpieza del CUBRE EDREDÓN (cada 15 días por depto). Salta
+  // al agendar una limpieza cuando pasaron >= 15 días desde la última vez en ese depto.
+  function mostrarAlertaCubre(info, edificio, depto, fecha) {
+    document.getElementById("modal-cubre-sub").innerHTML =
+      `Pasaron <b>${info.dias} días</b> desde la última limpieza del cubre edredón de este depto.<br><br>` +
+      `Acordate de limpiar el <b>cubre edredón</b> del <b>Depto ${depto}</b> (${edificio}) en la limpieza que agendaste para el <b>${fecha}</b>.`;
+    document.getElementById("modal-cubre").style.display = "flex";
+  }
+  function cerrarAlertaCubre() { document.getElementById("modal-cubre").style.display = "none"; }
 
   // Trabajador (Mili)/admin: marca la limpieza como "Limpio" (estado interno "Hecho").
   async function marcarLimpiezaHecha(id) {

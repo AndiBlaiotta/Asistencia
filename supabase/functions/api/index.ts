@@ -71,6 +71,25 @@ const INVENTARIO_CONSUMIBLES = [
 ];
 const INVENTARIO_ITEMS = INVENTARIO_FIJOS.concat(INVENTARIO_CONSUMIBLES);
 const esConsumibleInv = (item: string) => INVENTARIO_CONSUMIBLES.indexOf(item) !== -1;
+
+// CUBRE EDREDÓN: recordatorio periódico de limpieza (pedido de Andi, 2026-12-16). NO es
+// una tarea de la checklist: es un conteo propio POR DEPTO. Día 1 = CUBRE_EDREDON_DESDE
+// (hoy, para todos los deptos). En la 1ª agenda cuya fecha diste >= CUBRE_EDREDON_DIAS
+// del último "reset" del depto, salta la alerta y el conteo reinicia a esa fecha agendada
+// (nunca antes de los 15 días; puede ser más). Los resets se loguean en la tabla
+// `cubre_edredon_reset` (atados al id de la solicitud para revertir si se cancela).
+const CUBRE_EDREDON_DESDE = "16/12/2026";
+const CUBRE_EDREDON_DIAS = 15;
+async function ultimoCubreEdredon(edificio: string, depto: string): Promise<string> {
+  const rows = await supaSelect("cubre_edredon_reset",
+    `edificio=eq.${eq(edificio)}&depto=eq.${eq(depto)}&select=fecha`);
+  let best = CUBRE_EDREDON_DESDE, bestN = fechaAInt(CUBRE_EDREDON_DESDE);
+  rows.forEach((r: any) => {
+    const f = (r.fecha || "").toString(); const n = fechaAInt(f);
+    if (!isNaN(n) && n > bestN) { bestN = n; best = f; }
+  });
+  return best;
+}
 const esItemInventario = (item: string) => INVENTARIO_ITEMS.indexOf(item) !== -1;
 
 const PRODUCTOS = [
@@ -2022,7 +2041,18 @@ Deno.serve(async (req) => {
         desde, hasta, tareas: tareas.join(" | "), nota: (p.nota || "").toString().trim(), creado: fechaHoraHoy(),
         hecho_por: "", fecha_hecho: "", supervisado_por: "", fecha_supervisado: "",
       });
-      return jsonOut({ status: "ok", id });
+      // ¿Toca el cubre edredón? (>= 15 días desde el último reset de ESTE depto).
+      let cubreEdredon: any = null;
+      const lastCubre = await ultimoCubreEdredon(p.edificio, p.depto);
+      const dCubre = fechaADate(lastCubre), fCubre = fechaADate(p.fecha);
+      if (dCubre && fCubre) {
+        const diff = Math.round((fCubre.getTime() - dCubre.getTime()) / 86400000);
+        if (diff >= CUBRE_EDREDON_DIAS) {
+          await supaInsert("cubre_edredon_reset", { edificio: p.edificio, depto: p.depto, fecha: p.fecha, creado: fechaHoraHoy(), sol_id: id });
+          cubreEdredon = { alerta: true, dias: diff, desde: lastCubre };
+        }
+      }
+      return jsonOut({ status: "ok", id, cubreEdredon });
     }
 
     // ---- DEPTOS: cancelar solicitud ----
@@ -2037,6 +2067,9 @@ Deno.serve(async (req) => {
         if (!edificiosDeCliente(p.admin).some((e) => e.nombre === edif)) return jsonOut({ status: "error", message: "No autorizado" });
       }
       await supaDelete("solicitudes_deptos", `app_id=eq.${eq(p.id)}`);
+      // Si esta agenda había disparado el reset del cubre edredón, lo revierto (así
+      // el conteo no avanza por una limpieza que al final no se hizo).
+      await supaDelete("cubre_edredon_reset", `sol_id=eq.${eq(p.id)}`);
       return jsonOut({ status: "ok" });
     }
 
