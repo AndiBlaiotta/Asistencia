@@ -352,6 +352,10 @@
 
     /* ---- HISTORIAL ---- */
     .hist-day { margin-bottom: 18px; }
+    .nov-tabla { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .nov-tabla th, .nov-tabla td { border: 1px solid var(--border); padding: 6px 9px; text-align: left; vertical-align: top; }
+    .nov-tabla thead th { background: #0a7d5a; color: #fff; font-size: 11px; text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; }
+    .nov-tabla td.c { text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .hist-day-label {
       font-size: 10px;
       font-weight: 800;
@@ -5528,30 +5532,56 @@
       + `${rs.sinClas ? ` · <span style="color:#b45309;">${rs.sinClas} sin clasificar</span>` : ""})`;
   }
 
-  // Desglose ESPECÍFICO (lo que pide el contador): listas de fechas concretas, no
-  // solo conteos. Devuelve, filtrado por el período elegido y ordenado por fecha:
-  //   trab: [{fecha}] días que trabajó · aus: [{fecha,clasificacion}] ·
-  //   feriados: [{fecha,trabajado/noTrabajado/sinAgenda,servicio}] (TODOS los del mes) ·
-  //   otras: domingos/horas extra (el resto de dias[]).
-  function novDesglose(r, st) {
-    const sk = (a, b) => fechaKey(a.fecha) - fechaKey(b.fecha);
-    const dias = filtrarPeriodo(r.dias || [], st);
-    return {
-      trab: filtrarPeriodo(r.trabajados || [], st).slice().sort(sk),
-      aus: filtrarPeriodo(r.ausencias || [], st).slice().sort(sk),
-      feriados: dias.filter(d => d.tipo === "Feriado").slice().sort(sk),
-      otras: dias.filter(d => d.tipo !== "Feriado").slice().sort(sk)
-    };
+  // Minutos → "HH:MM" (formato del contador). Siempre 2 dígitos.
+  function hhmm(min) {
+    min = Math.max(0, Math.round(min || 0));
+    const h = Math.floor(min / 60), m = min % 60;
+    return (h < 10 ? "0" : "") + h + ":" + (m < 10 ? "0" : "") + m;
   }
-  function ausEstadoNov(clasif) {
-    if (clasif === "Justificada")   return { lbl: "Justificada",   bg: "#bbf7d0", fg: "#065f46" };
-    if (clasif === "Injustificada") return { lbl: "Injustificada", bg: "#fecaca", fg: "#991b1b" };
-    return { lbl: clasif || "Sin clasificar", bg: "#fde68a", fg: "#92400e" };
-  }
-  function feriadoEstadoNov(d) {
-    if (d.trabajado)   return { lbl: "Trabajado", bg: "#bbf7d0", fg: "#065f46" };
-    if (d.noTrabajado) return { lbl: "No trabajó" + (d.servicio ? " (faltó: " + d.servicio + ")" : ""), bg: "#fecaca", fg: "#991b1b" };
-    return { lbl: "No le correspondía (franco)", bg: "#e5e7eb", fg: "#374151" };
+  // Colores (texto) de cada "Situación", igual que el modelo del contador.
+  const NOV_SIT_COLOR = {
+    "Trabajó": "#15803d",                 // verde
+    "Falta justificada": "#b45309",       // naranja
+    "Falta injustificada": "#dc2626",     // rojo
+    "Falta (sin clasificar)": "#92400e",  // ámbar
+    "Feriado trabajado": "#1d4ed8",       // azul
+    "Feriado no trabajado": "#7c3aed",    // violeta
+  };
+  // Construye la PLANILLA DIARIA (modelo del contador): una fila por día CON algo
+  // (trabajó / falta / feriado), ordenada por fecha. Por día:
+  //   situacion (uno de los 5 estados) · horasTrab (min reales) · extra (min aprobados)
+  //   · obs (motivo de falta / duración de extras). `st` = filtro de período.
+  function novPlanillaRows(r, st) {
+    const ferByF = {}, extraByF = {}, trabByF = {}, ausByF = {};
+    filtrarPeriodo(r.dias || [], st).forEach(d => {
+      if (d.tipo === "Feriado") ferByF[d.fecha] = d;
+      else if (d.tipo === "Horas extra") extraByF[d.fecha] = (extraByF[d.fecha] || 0) + (d.minutos || 0);
+    });
+    filtrarPeriodo(r.trabajados || [], st).forEach(t => { trabByF[t.fecha] = t.minutos || 0; });
+    filtrarPeriodo(r.ausencias || [], st).forEach(a => { ausByF[a.fecha] = a; });
+
+    const fechas = {};
+    [ferByF, extraByF, trabByF, ausByF].forEach(o => Object.keys(o).forEach(f => fechas[f] = true));
+    return Object.keys(fechas).map(f => {
+      const fer = ferByF[f], trabajo = (f in trabByF), aus = ausByF[f], extra = extraByF[f] || 0;
+      let situacion, horasTrab = 0;
+      if (fer) {
+        if (fer.trabajado) { situacion = "Feriado trabajado"; horasTrab = fer.minutos || trabByF[f] || 0; }
+        else { situacion = "Feriado no trabajado"; horasTrab = 0; }
+      } else if (trabajo) {
+        situacion = "Trabajó"; horasTrab = trabByF[f] || 0;
+      } else if (aus) {
+        situacion = aus.clasificacion === "Justificada" ? "Falta justificada"
+                  : aus.clasificacion === "Injustificada" ? "Falta injustificada"
+                  : "Falta (sin clasificar)";
+      } else { situacion = "Trabajó"; }
+      const obs = [];
+      if (aus && aus.motivo) obs.push(aus.motivo);
+      if (fer && !fer.trabajado && fer.servicio) obs.push("Faltó: " + fer.servicio);
+      if (extra) obs.push("Extras: " + hhmm(extra) + " hs");
+      return { fecha: f, fi: fechaKey(f), situacion, color: NOV_SIT_COLOR[situacion] || "#1a2730",
+               horasTrab, extra, obs: obs.join(" · ") };
+    }).sort((a, b) => a.fi - b.fi);
   }
 
   function renderAdminNovedades() {
@@ -5568,47 +5598,28 @@
     const barHtml = filtroBarHtml("nov", st, { empleados, meses: mesesSet });
     const dlHtml = `<button class="btn btn-primary" style="margin-bottom:12px;" onclick="abrirDescargaNovedades()">⬇️ Descargar planilla (PDF)</button>`;
 
-    const chip = (e) => `<span style="flex-shrink:0;font-size:11px;font-weight:700;padding:3px 9px;border-radius:12px;background:${e.bg};color:${e.fg};">${e.lbl}</span>`;
-    const secHdr = (t) => `<div class="hist-row" style="background:#f1f5f9;"><div><div class="hr-serv" style="color:#0f5e82;">${t}</div></div></div>`;
-    const vacioRow = (m) => `<div class="hist-row"><div><div class="hr-hora" style="color:var(--gray);">${m}</div></div></div>`;
-
     const cuerpo = recEmp.map(r => {
-      const g = novDesglose(r, st);
+      const filasDia = novPlanillaRows(r, st);
       const rs = resumenNovedades(r, st);
       const resumenRow = `<div class="hist-row" style="background:#eef6fb;"><div><div class="hr-hora" style="color:#0f5e82;">${resumenNovedadesHtml(rs)}</div></div></div>`;
-
-      // ✅ Días trabajados: fechas concretas.
-      const trabHtml = g.trab.length
-        ? `<div class="hist-row"><div><div class="hr-hora" style="line-height:1.7;">${g.trab.map(t => diaSemanaNombre(t.fecha) + " " + t.fecha).join(" &nbsp;·&nbsp; ")}</div></div></div>`
-        : vacioRow("Sin días trabajados en el período.");
-
-      // 🚫 Ausencias: fecha + justificada/injustificada.
-      const ausHtml = g.aus.length
-        ? g.aus.map(a => `<div class="hist-row"><div><div class="hr-hora">🚫 ${diaSemanaNombre(a.fecha)} ${a.fecha}</div></div>${chip(ausEstadoNov(a.clasificacion))}</div>`).join("")
-        : vacioRow("Sin ausencias en el período.");
-
-      // 🎌 Feriados del mes: TODOS, con si lo trabajó o no.
-      const ferHtml = g.feriados.length
-        ? g.feriados.map(d => `<div class="hist-row"><div><div class="hr-hora">🎌 ${diaSemanaNombre(d.fecha)} ${d.fecha}</div></div>${chip(feriadoEstadoNov(d))}</div>`).join("")
-        : vacioRow("No hubo feriados en el período.");
-
-      // ⏱️ Otras novedades (domingos / horas extra).
-      const otrasHtml = g.otras.map(d => {
-        let titulo, detalle;
-        if (d.tipo === "Domingo") { titulo = "🗓️ Domingo trabajado"; detalle = d.minutos ? fmtMinutos(d.minutos) : ""; }
-        else { titulo = "⏱️ Horas extra"; detalle = `${fmtMinutos(d.minutos)} por encima de la cuota del día`; }
-        return `<div class="hist-row salida"><div><div class="hr-serv">${diaSemanaNombre(d.fecha)} ${d.fecha}</div><div class="hr-hora">${titulo}${detalle ? " · " + detalle : ""}</div></div><span class="badge badge-entrada">${d.tipo}</span></div>`;
-      }).join("");
-      const otrasSec = g.otras.length ? secHdr("⏱️ Otras novedades (domingos / horas extra)") + otrasHtml : "";
-
+      const tabla = filasDia.length
+        ? `<div style="overflow-x:auto;"><table class="nov-tabla">
+             <thead><tr><th>Fecha</th><th>Situación</th><th>Horas trab.</th><th>Horas extras</th><th>Observaciones</th></tr></thead>
+             <tbody>${filasDia.map(d => `
+               <tr>
+                 <td style="white-space:nowrap;">${d.fecha}</td>
+                 <td style="color:${d.color};font-weight:700;">${d.situacion}</td>
+                 <td class="c">${hhmm(d.horasTrab)}</td>
+                 <td class="c">${hhmm(d.extra)}</td>
+                 <td>${d.obs || ""}</td>
+               </tr>`).join("")}</tbody>
+           </table></div>`
+        : `<div class="hist-row"><div><div class="hr-hora" style="color:var(--gray);">Sin novedades en el período.</div></div></div>`;
       return `
         <div class="hist-day">
           <div class="hist-day-label">${r.empleado}</div>
           ${resumenRow}
-          ${secHdr(`✅ Días trabajados (${g.trab.length})`)}${trabHtml}
-          ${secHdr(`🚫 Ausencias (${g.aus.length})`)}${ausHtml}
-          ${secHdr(`🎌 Feriados del mes (${g.feriados.length})`)}${ferHtml}
-          ${otrasSec}
+          ${tabla}
         </div>`;
     }).join("");
 
@@ -5752,47 +5763,36 @@
   function exportarNovedadesExcel(st) {
     const records = adminNovedadesCache || [];
     const recEmp = st.emp ? records.filter(r => r.empleado === st.emp) : records;
-    const dec = min => Math.round(min / 60 * 100) / 100;
     const hex = c => (c || "").replace("#", "").toUpperCase();
     const S = _xlsStyles();
-    const colNames = ["Fecha", "Día", "Categoría", "Estado / detalle", "Servicio", "Horas"];
+    const colNames = ["Fecha", "Día", "Situación", "Horas trabajadas", "Horas extras", "Observaciones"];
     const nCols = colNames.length;
     const lastCol = _colName(nCols - 1);
     const stTitle = S.style({ bold: true, sz: 14 });
     const stHead  = S.style({ bold: true, color: "FFFFFF", bg: "0A7D5A", align: "left" });
     const stBand  = S.style({ bold: true, color: "FFFFFF", bg: "0A7D5A", sz: 12 });
-    const stSub   = S.style({ bold: true, bg: "E6EEF5", color: "0F5E82" });
     const txt    = bg => S.style({ numFmt: "text", bg });
     const bold   = bg => S.style({ numFmt: "text", bold: true, bg });
-    const num    = bg => S.style({ numFmt: "0.00", align: "right", bg });
-    const estSt  = e => S.style({ bold: true, bg: hex(e.bg), color: hex(e.fg) });
+    const center = bg => S.style({ numFmt: "text", align: "center", bg });
+    const sitSt  = (color, bg) => S.style({ bold: true, color: hex(color), bg });
 
     const rows = [], merges = [];
     const periodoTxt = st.periodo === "all" ? "Todos los meses" : mesLabel(st.periodo);
-    rows.push([{ v: `Planilla de novedades${st.emp ? " · " + st.emp : ""} · ${periodoTxt}`, s: stTitle }]);
+    rows.push([{ v: `Planilla mensual de novedades${st.emp ? " · " + st.emp : ""} · ${periodoTxt}`, s: stTitle }]);
     merges.push("A1:" + lastCol + "1");
-    // Referencias de colores: bloque VERTICAL y separado. El color pinta la celda
-    // "Estado / detalle" en las secciones de Ausencias y Feriados.
+    // Leyenda de la columna Situación (texto de color, igual que el modelo).
     const stRefTtl = S.style({ bold: true, bg: "EEF2F7", color: "475569", align: "left" });
-    rows.push([{ v: "Referencias — color del estado en Ausencias y Feriados:", s: stRefTtl }]);
+    rows.push([{ v: "Situación: Trabajó · Falta justificada · Falta injustificada · Feriado trabajado · Feriado no trabajado", s: stRefTtl }]);
     merges.push("A2:" + lastCol + "2");
-    const legendCats = [["#bbf7d0", "#065f46", "Trabajado / Justificada"], ["#fecaca", "#991b1b", "No trabajó / Injustificada"],
-      ["#fde68a", "#92400e", "Sin clasificar"], ["#e5e7eb", "#374151", "No le correspondía (franco)"]];
-    legendCats.forEach(l => {
-      rows.push([{ v: "   " + l[2], s: S.style({ bold: true, bg: hex(l[0]), color: hex(l[1]) }) }]);
-      merges.push("A" + rows.length + ":C" + rows.length);
-    });
     rows.push([{ v: "", s: txt() }]); // fila en blanco separadora
     rows.push(colNames.map(c => ({ v: c, s: stHead })));
 
-    const subHdr = (t) => { rows.push([{ v: t, s: stSub }]); merges.push("A" + rows.length + ":" + lastCol + rows.length); };
+    const bandRow = (t) => { rows.push([{ v: t, s: stBand }]); merges.push("A" + rows.length + ":" + lastCol + rows.length); };
     const vacioFila = (t) => { rows.push([{ v: t, s: txt() }]); merges.push("A" + rows.length + ":" + lastCol + rows.length); };
     const zbg = i => (i % 2 ? "F6F8FA" : undefined);
 
     recEmp.forEach(r => {
-      const g = novDesglose(r, st);
-      rows.push([{ v: "👤 " + r.empleado, s: stBand }]);
-      merges.push("A" + rows.length + ":" + lastCol + rows.length);
+      bandRow("👤 " + r.empleado);
       const rs = resumenNovedades(r, st);
       const resumenTxt = `Días trabajados: ${rs.trab}   ·   Ausencias: ${rs.totalAus} `
         + `(${rs.just} justificada${rs.just === 1 ? "" : "s"}, ${rs.inj} injustificada${rs.inj === 1 ? "" : "s"}`
@@ -5800,47 +5800,22 @@
       rows.push([{ v: resumenTxt, s: S.style({ bold: true, bg: "EEF6FB", color: "0F5E82" }) }]);
       merges.push("A" + rows.length + ":" + lastCol + rows.length);
 
-      // ✅ Días trabajados: una fila por fecha.
-      subHdr(`✅ Días trabajados (${g.trab.length})`);
-      if (!g.trab.length) vacioFila("Sin días trabajados en el período");
-      else g.trab.forEach((t, i) => { const bg = zbg(i); rows.push([
-        { v: t.fecha, s: bold(bg) }, { v: diaSemanaNombre(t.fecha), s: txt(bg) },
-        { v: "Día trabajado", s: txt(bg) }, { v: "Trabajó", s: estSt({ bg: "#bbf7d0", fg: "#065f46" }) },
-        { v: "", s: txt(bg) }, { v: "", s: txt(bg) } ]); });
-
-      // 🚫 Ausencias: fecha + justificada/injustificada.
-      subHdr(`🚫 Ausencias (${g.aus.length})`);
-      if (!g.aus.length) vacioFila("Sin ausencias en el período");
-      else g.aus.forEach((a, i) => { const bg = zbg(i); const e = ausEstadoNov(a.clasificacion); rows.push([
-        { v: a.fecha, s: bold(bg) }, { v: diaSemanaNombre(a.fecha), s: txt(bg) },
-        { v: "Ausencia", s: txt(bg) }, { v: e.lbl, s: estSt(e) },
-        { v: "", s: txt(bg) }, { v: "", s: txt(bg) } ]); });
-
-      // 🎌 Feriados del mes: TODOS, con si lo trabajó o no.
-      subHdr(`🎌 Feriados del mes (${g.feriados.length})`);
-      if (!g.feriados.length) vacioFila("No hubo feriados en el período");
-      else g.feriados.forEach((d, i) => { const bg = zbg(i); const e = feriadoEstadoNov(d); rows.push([
-        { v: d.fecha, s: bold(bg) }, { v: diaSemanaNombre(d.fecha), s: txt(bg) },
-        { v: "Feriado", s: txt(bg) }, { v: e.lbl, s: estSt(e) },
-        { v: d.servicio || "", s: txt(bg) },
-        d.minutos ? { v: dec(d.minutos), n: 1, s: num(bg) } : { v: "", s: txt(bg) } ]); });
-
-      // ⏱️ Otras novedades (domingos / horas extra).
-      if (g.otras.length) {
-        subHdr("⏱️ Otras novedades (domingos / horas extra)");
-        g.otras.forEach((d, i) => { const bg = zbg(i);
-          let cat, det, mins;
-          if (d.tipo === "Domingo") { cat = "Domingo"; det = "Trabajó domingo"; mins = d.minutos || 0; }
-          else { cat = "Horas extra"; det = fmtMinutos(d.minutos) + " sobre la cuota del día"; mins = d.minutos || 0; }
-          rows.push([
-            { v: d.fecha, s: bold(bg) }, { v: diaSemanaNombre(d.fecha), s: txt(bg) },
-            { v: cat, s: txt(bg) }, { v: det, s: txt(bg) }, { v: d.servicio || "", s: txt(bg) },
-            mins ? { v: dec(mins), n: 1, s: num(bg) } : { v: "", s: txt(bg) } ]);
-        });
-      }
+      const filasDia = novPlanillaRows(r, st);
+      if (!filasDia.length) { vacioFila("Sin novedades en el período"); return; }
+      filasDia.forEach((d, i) => {
+        const bg = zbg(i);
+        rows.push([
+          { v: d.fecha, s: bold(bg) },
+          { v: diaSemanaNombre(d.fecha), s: txt(bg) },
+          { v: d.situacion, s: sitSt(d.color, bg) },
+          { v: hhmm(d.horasTrab), s: center(bg) },
+          { v: hhmm(d.extra), s: center(bg) },
+          { v: d.obs || "", s: txt(bg) }
+        ]);
+      });
     });
 
-    const sheet = _buildSheet(rows, merges, [12, 11, 16, 30, 20, 8], 8);
+    const sheet = _buildSheet(rows, merges, [12, 11, 20, 14, 12, 30], 4);
     const bytes = _buildXlsx(sheet, S.xml());
     const blob = new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
     const url = URL.createObjectURL(blob);
@@ -5871,60 +5846,33 @@
     const fechaHoy = `${dd}/${mm}/${hoy.getFullYear()}`;
 
     const legendCats = [
-      { bg: "#bbf7d0", fg: "#065f46", lbl: "Trabajado / Justificada" },
-      { bg: "#fecaca", fg: "#991b1b", lbl: "No trabajó / Injustificada" },
-      { bg: "#fde68a", fg: "#92400e", lbl: "Sin clasificar" },
-      { bg: "#e5e7eb", fg: "#374151", lbl: "No le correspondía (franco)" }
+      { c: "#15803d", lbl: "Trabajó" }, { c: "#b45309", lbl: "Falta justificada" },
+      { c: "#dc2626", lbl: "Falta injustificada" }, { c: "#1d4ed8", lbl: "Feriado trabajado" },
+      { c: "#7c3aed", lbl: "Feriado no trabajado" }
     ];
-    const leyenda = legendCats.map(c =>
-      `<span class="chip" style="background:${c.bg};color:${c.fg};">${c.lbl}</span>`).join("");
-
-    const chipTd = (e) => `<td class="c" style="background:${e.bg};color:${e.fg};font-weight:700;">${esc(e.lbl)}</td>`;
+    const leyenda = legendCats.map(c => `<span style="color:${c.c};font-weight:700;">${c.lbl}</span>`).join(" &nbsp;·&nbsp; ");
 
     const bloques = recEmp.map(r => {
-      const g = novDesglose(r, st);
+      const filasDia = novPlanillaRows(r, st);
       const rs = resumenNovedades(r, st);
       const resumenTxt = `✅ <b>Días trabajados:</b> ${rs.trab} &nbsp;·&nbsp; 🚫 <b>Ausencias:</b> ${rs.totalAus} `
         + `(<span style="color:#16a34a;">${rs.just} justificada${rs.just === 1 ? "" : "s"}</span>, `
         + `<span style="color:#dc2626;">${rs.inj} injustificada${rs.inj === 1 ? "" : "s"}</span>`
         + `${rs.sinClas ? ` · <span style="color:#b45309;">${rs.sinClas} sin clasificar</span>` : ""})`;
-
-      // ✅ Días trabajados (fechas concretas).
-      const trabBody = g.trab.length
-        ? `<div class="lst">${g.trab.map(t => `${esc(diaSemanaNombre(t.fecha))} ${esc(t.fecha)}`).join(" &nbsp;·&nbsp; ")}</div>`
-        : `<div class="vacio">Sin días trabajados en el período.</div>`;
-
-      // 🚫 Ausencias (fecha + justificada/injustificada).
-      const ausBody = g.aus.length
-        ? `<table class="t"><tr class="th"><th>Fecha</th><th class="c">Estado</th></tr>${g.aus.map(a =>
-            `<tr><td>${esc(diaSemanaNombre(a.fecha))} ${esc(a.fecha)}</td>${chipTd(ausEstadoNov(a.clasificacion))}</tr>`).join("")}</table>`
-        : `<div class="vacio">Sin ausencias en el período.</div>`;
-
-      // 🎌 Feriados del mes (TODOS, con si lo trabajó o no).
-      const ferBody = g.feriados.length
-        ? `<table class="t"><tr class="th"><th>Fecha</th><th class="c">Estado</th><th>Servicio</th></tr>${g.feriados.map(d =>
-            `<tr><td>${esc(diaSemanaNombre(d.fecha))} ${esc(d.fecha)}</td>${chipTd(feriadoEstadoNov(d))}<td>${esc(d.servicio || "")}</td></tr>`).join("")}</table>`
-        : `<div class="vacio">No hubo feriados en el período.</div>`;
-
-      // ⏱️ Otras novedades (domingos / horas extra).
-      const otrasFilas = g.otras.map(d => {
-        let tipoLbl, detalle, mins;
-        if (d.tipo === "Domingo") { tipoLbl = "Domingo"; detalle = "Trabajó domingo" + (d.servicio ? " · " + d.servicio : ""); mins = d.minutos || 0; }
-        else { tipoLbl = "Horas extra"; detalle = fmtMinutos(d.minutos) + " sobre la cuota del día"; mins = d.minutos || 0; }
-        return `<tr><td>${esc(diaSemanaNombre(d.fecha))} ${esc(d.fecha)}</td><td class="c">${esc(tipoLbl)}</td><td>${esc(detalle)}</td><td class="c">${mins ? esc(fmtMinutos(mins)) : "—"}</td></tr>`;
-      }).join("");
-      const otrasSec = g.otras.length
-        ? `<div class="sec2">⏱️ Otras novedades (domingos / horas extra)</div>
-           <table class="t"><tr class="th"><th>Fecha</th><th class="c">Tipo</th><th>Detalle</th><th class="c">Horas</th></tr>${otrasFilas}</table>`
-        : "";
-
+      const filas = filasDia.map(d => `<tr>
+          <td style="white-space:nowrap;">${esc(d.fecha)}</td>
+          <td style="color:${d.color};font-weight:700;">${esc(d.situacion)}</td>
+          <td class="c">${hhmm(d.horasTrab)}</td>
+          <td class="c">${hhmm(d.extra)}</td>
+          <td>${esc(d.obs)}</td>
+        </tr>`).join("");
+      const tabla = filasDia.length
+        ? `<table class="t"><tr class="th"><th>Fecha</th><th>Situación</th><th class="c">Horas<br>trabajadas</th><th class="c">Horas<br>extras</th><th>Observaciones</th></tr>${filas}</table>`
+        : `<div class="vacio">Sin novedades en el período.</div>`;
       return `<div class="emp">
           <div class="emp-h">👤 ${esc(r.empleado)}</div>
           <div class="emp-res">${resumenTxt}</div>
-          <div class="sec2">✅ Días trabajados (${g.trab.length})</div>${trabBody}
-          <div class="sec2">🚫 Ausencias (${g.aus.length})</div>${ausBody}
-          <div class="sec2">🎌 Feriados del mes (${g.feriados.length})</div>${ferBody}
-          ${otrasSec}
+          ${tabla}
         </div>`;
     }).join("");
 
@@ -5942,21 +5890,19 @@
   .top{ display:flex; justify-content:space-between; align-items:flex-end; border-bottom:3px solid var(--azul); padding-bottom:10px; margin-bottom:6px; }
   .top img{ height:40px; }
   .top .f{ font-size:14px; color:#475569; }
-  h1{ font-size:21px; color:var(--azuld); margin:14px 0 2px; }
+  h1{ font-size:22px; color:#0a7d5a; margin:14px 0 2px; }
   .sub{ font-size:14px; color:#475569; margin-bottom:12px; }
-  .ref{ background:#eef2f7; border:1px solid var(--linea); border-radius:8px; padding:10px 12px; margin-bottom:16px; }
-  .ref .rt{ font-size:12px; color:#475569; font-weight:700; text-transform:uppercase; letter-spacing:.03em; margin-bottom:7px; }
-  .chip{ display:inline-block; font-size:12.5px; font-weight:700; padding:4px 10px; border-radius:20px; margin:3px 5px 3px 0; }
+  .ref{ background:#eef2f7; border:1px solid var(--linea); border-radius:8px; padding:9px 12px; margin-bottom:16px; font-size:13px; }
+  .ref b{ color:#334155; }
   .emp{ margin-bottom:20px; break-inside:avoid; }
   .emp-h{ background:var(--azul); color:#fff; font-weight:700; font-size:15px; padding:8px 12px; border-radius:7px 7px 0 0; }
-  .emp-res{ background:#eef6fb; color:var(--azuld); font-size:13px; padding:7px 12px; border:1px solid #d6e6f0; border-top:none; }
-  .sec2{ color:var(--azuld); font-weight:700; font-size:13.5px; margin:14px 0 5px; padding-bottom:3px; border-bottom:2px solid #d6e6f0; }
-  .lst{ font-size:13px; line-height:1.9; color:var(--tinta); }
+  .emp-res{ background:#eef6fb; color:var(--azuld); font-size:13px; padding:7px 12px; border:1px solid #d6e6f0; border-top:none; margin-bottom:8px; }
   table.t{ width:100%; border-collapse:collapse; font-size:13px; }
   table.t th,table.t td{ border:1px solid var(--linea); padding:6px 9px; text-align:left; vertical-align:top; }
-  table.t .th th{ background:#eef4f8; font-size:11px; text-transform:uppercase; letter-spacing:.04em; }
-  table.t td.c,table.t th.c{ text-align:center; white-space:nowrap; }
+  table.t .th th{ background:#0a7d5a; color:#fff; font-size:11px; text-transform:uppercase; letter-spacing:.03em; }
+  table.t td.c,table.t th.c{ text-align:center; white-space:nowrap; font-variant-numeric:tabular-nums; }
   .vacio{ color:#64748b; font-size:13px; padding:9px 12px; border:1px solid var(--linea); border-top:none; }
+  .notas{ font-size:12px; color:#475569; margin-top:16px; line-height:1.6; border-top:1px solid var(--linea); padding-top:10px; }
   @media print{ .barra{ display:none; } html,body{ background:#fff; } .hoja{ margin:0; box-shadow:none; max-width:none; } @page{ size:A4; margin:12mm; } }
 </style></head><body>
   <div class="barra">
@@ -5968,13 +5914,15 @@
       <img src="${location.origin}/trapo-logo.png" alt="TRAPO" onerror="this.style.display='none'">
       <div class="f">Fecha: <b>${fechaHoy}</b></div>
     </div>
-    <h1>Planilla de novedades</h1>
+    <h1>Planilla mensual de novedades</h1>
     <div class="sub">${st.emp ? esc(st.emp) : "Todos los empleados"} · ${esc(periodoTxt)}</div>
-    <div class="ref">
-      <div class="rt">Referencias — color del estado en Ausencias y Feriados</div>
-      ${leyenda}
-    </div>
+    <div class="ref"><b>Situación:</b> ${leyenda}</div>
     ${bloques || `<div class="vacio" style="border:1px solid var(--linea);border-radius:8px;">Sin datos.</div>`}
+    <div class="notas">
+      <b>Horas trabajadas:</b> total real del día (entrada → salida). &nbsp;·&nbsp;
+      <b>Horas extras:</b> tiempo extra aprobado por el admin, ya incluido en el total. &nbsp;·&nbsp;
+      En <b>Observaciones</b> va el motivo de la falta y la duración de las extras.
+    </div>
   </div>
 </body></html>`;
 

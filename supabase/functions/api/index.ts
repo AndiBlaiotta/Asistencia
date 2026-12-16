@@ -1114,10 +1114,11 @@ async function novedadesDe(empleado: string) {
       if (!isNaN(fechaAInt(f))) diasTrab[f] = f;
     }
   });
-  const trabajados = Object.keys(diasTrab).map((f) => ({ fecha: f }));
-  // Ausencias (para el conteo justificadas/injustificadas, filtrable por período).
-  const ausencias = (await supaSelect("ausencias", `empleado=eq.${eq(empleado)}&select=fecha,clasificacion`))
-    .map((r) => ({ fecha: (r.fecha || "").toString(), clasificacion: (r.clasificacion || "").toString() }));
+  // Cada día trabajado lleva sus MINUTOS reales (entrada→salida) para la planilla.
+  const trabajados = Object.keys(diasTrab).map((f) => ({ fecha: f, minutos: realMin[fechaAInt(f)] || 0 }));
+  // Ausencias (clasificación + motivo, para la columna "Observaciones" de la planilla).
+  const ausencias = (await supaSelect("ausencias", `empleado=eq.${eq(empleado)}&select=fecha,clasificacion,motivo`))
+    .map((r) => ({ fecha: (r.fecha || "").toString(), clasificacion: (r.clasificacion || "").toString(), motivo: (r.motivo || "").toString() }));
   return { dias, trabajados, ausencias };
 }
 
