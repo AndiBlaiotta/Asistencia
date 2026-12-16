@@ -6609,18 +6609,25 @@
     const puedeGestion    = clienteCtx.modo === "admin" || clienteCtx.modo === "cliente";
     const puedeDeshacer   = clienteCtx.modo === "admin";
     const bypassFecha     = clienteCtx.modo === "admin";
+    // Para la CLIENTA todo se simplifica a dos grupos: AGENDADAS y HECHAS. El estado
+    // intermedio "Limpio" (Hecho en DB, esperando a Alejandro) NO se le muestra como
+    // algo aparte: para ella "ya la limpiaron" = Hecho. Nada de sub-pestañas internas.
+    const esCli = clienteCtx.modo === "cliente";
     const esc = (s) => (s || "").toString().replace(/'/g, "\\'");
 
     // Fila de una limpieza ya marcada: estado DB "Hecho" (=Limpio) o "Supervisado" (=Hecho).
     const renderHechaRow = (s) => {
       const horario = hora24(s.desde) + (s.hasta ? "–" + hora24(s.hasta) : "");
       const esHechoFinal = s.estado === "Supervisado"; // UI: "Hecho"
-      const linea2 = esHechoFinal
+      // Vista CLIENTA: siempre "✅ Hecho" + fecha en que se hizo, sin jerga interna.
+      const linea2 = esCli
+        ? `<div class="hr-hora" style="color:#16a34a;font-weight:700;">✅ Hecho${(s.fechaSupervisado || s.fechaHecho) ? " · " + fechaConDia(s.fechaSupervisado || s.fechaHecho) : ""}</div>`
+        : (esHechoFinal
         ? `<div class="hr-hora" style="color:#4f46e5;font-weight:700;">✅ Hecho${s.fechaSupervisado ? " · " + fechaConDia(s.fechaSupervisado) : ""}${s.supervisadoPor ? " · " + s.supervisadoPor : ""}</div>`
         : `<div class="hr-hora" style="color:#16a34a;">🧹 Limpio${s.fechaHecho ? " · " + fechaConDia(s.fechaHecho) : ""}${s.hechoPor ? " · " + s.hechoPor : ""}</div>
-           <div class="hr-hora" style="color:#c2410c;">⏳ Falta que Alejandro lo marque Hecho</div>`;
+           <div class="hr-hora" style="color:#c2410c;">⏳ Falta que Alejandro lo marque Hecho</div>`);
       return `
-        <div class="hist-row salida" style="padding-left:14px;border-left:3px solid ${esHechoFinal ? "#c7d2fe" : "#bbf7d0"};">
+        <div class="hist-row salida" style="padding-left:14px;border-left:3px solid ${esCli ? "#86efac" : (esHechoFinal ? "#c7d2fe" : "#bbf7d0")};">
           <div>
             <div class="hr-hora">📅 ${fechaConDia(s.fecha)} · 🕒 ${horario} · 🧹 ${s.tareas.join(", ")}</div>
             ${linea2}
@@ -6695,22 +6702,36 @@
               <button class="btn-mini btn-cambiar" style="margin:0;" onclick="openInventarioModal(${deptoSel.ei}, '${esc(d.depto)}')">📦 Inventario</button>
             </div>
           </div>` : "";
-        const sub = deptosSubvista[key] || "prog";
-        const chips = `
-          <div class="hist-row" style="padding-left:14px;">
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              ${subChip(deptoSel.ei, d.depto, "prog",   sub, `📅 Programadas (${nProg})`)}
-              ${subChip(deptoSel.ei, d.depto, "hechas", sub, `🧹 Limpias (${nHecho})`)}
-              ${subChip(deptoSel.ei, d.depto, "super",  sub, `✅ Hechas (${nSuper})`)}
-            </div>
-          </div>`;
         const vacio = (msg) => `<div class="hist-row" style="padding-left:14px;"><div class="hr-hora" style="color:var(--gray);">${msg}</div></div>`;
         const filasPend = pend.length ? pend.map(renderPendRow).join("") : vacio("Sin limpiezas agendadas.");
-        let cuerpo;
-        if (sub === "hechas")     cuerpo = nHecho ? hechoPend.map(renderHechaRow).join("") : vacio("Ninguna marcada 'Limpio' esperando a Alejandro.");
-        else if (sub === "super") cuerpo = nSuper ? superv.map(renderHechaRow).join("")   : vacio("Todavía ninguna marcada 'Hecho'.");
-        else                      cuerpo = filasPend;
-        cont.innerHTML = topBar + `<div class="hist-day">${back}<div class="hist-day-label">🏠 Depto ${d.depto} · ${e.nombre}</div>${codigoHtml}${botones}${chips}${cuerpo}</div>`;
+        let bloque;
+        if (esCli) {
+          // CLIENTA: dos secciones grandes y separadas, sin sub-pestañas.
+          const hechasCli = hechoPend.concat(superv).sort((a, b) => fechaKey(b.fecha) - fechaKey(a.fecha));
+          const seccion = (bg, borde, titulo, filas) => `
+            <div style="margin:10px 0 2px;padding:8px 12px;border-radius:10px 10px 0 0;background:${bg};border:1px solid ${borde};border-bottom:none;font-weight:800;font-size:15px;">${titulo}</div>
+            <div style="border:1px solid ${borde};border-top:none;border-radius:0 0 10px 10px;padding:4px 0;margin-bottom:6px;">${filas}</div>`;
+          const secAgend = seccion("#fff7ed", "#fed7aa", `📅 Agendadas (${nProg})`, filasPend);
+          const secHechas = seccion("#f0fdf4", "#bbf7d0", `✅ Hechas (${hechasCli.length})`,
+            hechasCli.length ? hechasCli.map(renderHechaRow).join("") : vacio("Todavía ninguna limpieza hecha."));
+          bloque = secAgend + secHechas;
+        } else {
+          const sub = deptosSubvista[key] || "prog";
+          const chips = `
+            <div class="hist-row" style="padding-left:14px;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                ${subChip(deptoSel.ei, d.depto, "prog",   sub, `📅 Programadas (${nProg})`)}
+                ${subChip(deptoSel.ei, d.depto, "hechas", sub, `🧹 Limpias (${nHecho})`)}
+                ${subChip(deptoSel.ei, d.depto, "super",  sub, `✅ Hechas (${nSuper})`)}
+              </div>
+            </div>`;
+          let cuerpo;
+          if (sub === "hechas")     cuerpo = nHecho ? hechoPend.map(renderHechaRow).join("") : vacio("Ninguna marcada 'Limpio' esperando a Alejandro.");
+          else if (sub === "super") cuerpo = nSuper ? superv.map(renderHechaRow).join("")   : vacio("Todavía ninguna marcada 'Hecho'.");
+          else                      cuerpo = filasPend;
+          bloque = chips + cuerpo;
+        }
+        cont.innerHTML = topBar + `<div class="hist-day">${back}<div class="hist-day-label">🏠 Depto ${d.depto} · ${e.nombre}</div>${codigoHtml}${botones}${bloque}</div>`;
         return;
       }
       deptoSel = null; // el depto ya no existe: vuelvo a la lista
@@ -6724,12 +6745,18 @@
     let totProg = 0; eds.forEach(e => { if (!visibleEd(e)) return; e.deptos.forEach(d => totProg += (d.pendientes || []).length); });
     const totLimpio = todasHechas.filter(h => h.estado === "Hecho").length;
     const totHecho  = todasHechas.filter(h => h.estado === "Supervisado").length;
-    const chipsGen = `<div class="filtro-bar" style="gap:6px;flex-wrap:wrap;">
-      ${fChip("depto", "🏠 Por depto")}
-      ${fChip("prog", `📅 Agendadas (${totProg})`)}
-      ${fChip("hechas", `🧹 Limpias (${totLimpio})`)}
-      ${fChip("super", `✅ Hechas (${totHecho})`)}
-    </div>`;
+    const chipsGen = esCli
+      ? `<div class="filtro-bar" style="gap:6px;flex-wrap:wrap;">
+          ${fChip("depto", "🏠 Por depto")}
+          ${fChip("prog", `📅 Agendadas (${totProg})`)}
+          ${fChip("hechas", `✅ Hechas (${totLimpio + totHecho})`)}
+        </div>`
+      : `<div class="filtro-bar" style="gap:6px;flex-wrap:wrap;">
+          ${fChip("depto", "🏠 Por depto")}
+          ${fChip("prog", `📅 Agendadas (${totProg})`)}
+          ${fChip("hechas", `🧹 Limpias (${totLimpio})`)}
+          ${fChip("super", `✅ Hechas (${totHecho})`)}
+        </div>`;
 
     // Vista FLAT filtrada por estado, a través de TODOS los deptos.
     if (deptoFiltro !== "depto") {
@@ -6739,11 +6766,15 @@
         eds.forEach(e => { if (!visibleEd(e)) return; e.deptos.forEach(d => (d.pendientes || []).forEach(s =>
           filas.push({ fi: fechaKey(s.fecha), html: ctx(e.nombre, d.depto) + renderPendRow(s) }))); });
       } else {
-        const estadoDB = deptoFiltro === "hechas" ? "Hecho" : "Supervisado";
-        todasHechas.filter(h => h.estado === estadoDB).forEach(h =>
+        // CLIENTA: "hechas" agrupa ambos estados (Hecho + Supervisado). Admin/supervisor
+        // siguen separando "Limpias" (Hecho) de "Hechas" (Supervisado).
+        const match = esCli
+          ? (h => h.estado === "Hecho" || h.estado === "Supervisado")
+          : (deptoFiltro === "hechas" ? (h => h.estado === "Hecho") : (h => h.estado === "Supervisado"));
+        todasHechas.filter(match).forEach(h =>
           filas.push({ fi: fechaKey(h.fecha), html: ctx(h.edificio, h.depto) + renderHechaRow(h) }));
       }
-      filas.sort((a, b) => a.fi - b.fi);
+      filas.sort((a, b) => esCli ? (b.fi - a.fi) : (a.fi - b.fi));
       const cuerpo = filas.length ? filas.map(f => f.html).join("")
         : `<div class="hist-row" style="padding-left:14px;"><div class="hr-hora" style="color:var(--gray);">Nada para mostrar en este filtro.</div></div>`;
       cont.innerHTML = topBar + bannerSinStock + chipsGen + `<div class="hist-day">${cuerpo}</div>`;
@@ -6761,11 +6792,12 @@
         const nHecho = hechas.filter(h => h.estado === "Hecho").length;        // "Limpio"
         const nSuper = hechas.filter(h => h.estado === "Supervisado").length;  // "Hecho"
         const estado = pend.length
-          ? `<span style="color:#c2410c;font-weight:700;">${pend.length} agendada${pend.length > 1 ? "s" : ""}</span>`
-          : `<span style="color:var(--gray);">Libre</span>`;
-        const resumen =
-          (nHecho ? ` · <span style="color:#16a34a;font-weight:400;">🧹 ${nHecho}</span>` : "") +
-          (nSuper ? ` · <span style="color:#4f46e5;font-weight:400;">✅ ${nSuper}</span>` : "");
+          ? `<span style="color:#c2410c;font-weight:700;">📅 ${pend.length} agendada${pend.length > 1 ? "s" : ""}</span>`
+          : `<span style="color:var(--gray);">Sin limpiezas agendadas</span>`;
+        const resumen = esCli
+          ? ((nHecho + nSuper) ? ` · <span style="color:#16a34a;font-weight:700;">✅ ${nHecho + nSuper} hecha${(nHecho + nSuper) > 1 ? "s" : ""}</span>` : "")
+          : (nHecho ? ` · <span style="color:#16a34a;font-weight:400;">🧹 ${nHecho}</span>` : "") +
+            (nSuper ? ` · <span style="color:#4f46e5;font-weight:400;">✅ ${nSuper}</span>` : "");
         return `
           <div class="hist-row" style="cursor:pointer;" onclick="abrirDepto(${ei}, '${esc(d.depto)}')">
             <div><div class="hr-serv">🏠 Depto ${d.depto} · ${estado}${resumen}</div></div>
