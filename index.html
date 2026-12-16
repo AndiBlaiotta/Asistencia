@@ -7617,8 +7617,82 @@
         </div>
       </div>`;
     }).join("");
-    el.innerHTML = filas +
+    const btnExport = `<button class="btn btn-cambiar" style="margin-bottom:12px;" onclick="descargarListaServicio()">⬇️ Exportar lista de este lugar (PDF)</button>`;
+    el.innerHTML = btnExport + filas +
       `<button class="btn btn-primary" style="margin-top:14px;" onclick="guardarCambiosServicio()">💾 Guardar cambios</button>`;
+  }
+
+  // Exporta la lista de materiales del lugar ABIERTO (todos los productos con su
+  // estado/cantidad/fecha) como PDF imprimible. Es el complemento, por servicio, del
+  // export global de "materiales pedidos" (descargarPedidosPDF).
+  function descargarListaServicio() {
+    const serv = comprasServicioActual;
+    const productos = (comprasServProductos || []).slice()
+      .sort((a, b) => a.nombre.localeCompare(b.nombre));
+    if (!productos.length) { alert("No hay productos para exportar."); return; }
+
+    const hoy = new Date();
+    const dd = String(hoy.getDate()).padStart(2, "0");
+    const mm = String(hoy.getMonth() + 1).padStart(2, "0");
+    const fechaHoy = `${dd}/${mm}/${hoy.getFullYear()}`;
+    const esc = s => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const estLabel = { disponible: "Disponible", pedido: "Pedido", comprado: "Comprado", retirado: "Retirado" };
+
+    let nPend = 0;
+    const filas = productos.map(pr => {
+      const est = estLabel[pr.estado] || pr.estado || "—";
+      const disp = pr.estado === "disponible" || !pr.estado;
+      if (!disp) nPend++;
+      const cant = disp ? "" : (pr.cantidad ? pr.cantidad : "");
+      const fecha = disp ? "" : (pr.fecha || "");
+      const cls = disp ? "" : ' class="pend"';
+      return `<tr${cls}><td>${esc(pr.nombre)}</td><td class="c">${esc(est)}</td><td class="c">${esc(cant)}</td><td class="c">${esc(fecha)}</td></tr>`;
+    }).join("");
+
+    const html = `<!doctype html><html lang="es"><head><meta charset="utf-8">
+<title>Materiales · ${esc(serv)} · ${fechaHoy}</title>
+<style>
+  :root{ --azul:#1a8fbe; --azuld:#0f5e82; --tinta:#1a2730; --linea:#cbd5e1; }
+  *{ box-sizing:border-box; margin:0; padding:0; }
+  html,body{ background:#e9eef2; }
+  body{ font-family:-apple-system,"Segoe UI",Roboto,Arial,sans-serif; color:var(--tinta); }
+  .barra{ position:sticky; top:0; display:flex; gap:10px; justify-content:center; padding:12px; background:#0f172a; }
+  .barra button{ font:600 14px/1 system-ui; padding:10px 16px; border-radius:8px; border:0; cursor:pointer; }
+  .b1{ background:var(--azul); color:#fff; } .b2{ background:#334155; color:#fff; }
+  .hoja{ max-width:800px; margin:16px auto; background:#fff; padding:28px 30px 40px; box-shadow:0 6px 24px rgba(0,0,0,.14); }
+  .top{ display:flex; justify-content:space-between; align-items:flex-end; border-bottom:3px solid var(--azul); padding-bottom:10px; margin-bottom:6px; }
+  .top img{ height:40px; }
+  .top .f{ font-size:14px; color:#475569; }
+  h1{ font-size:21px; color:var(--azuld); margin:14px 0 2px; }
+  .sub{ font-size:14px; color:#475569; margin-bottom:12px; }
+  table.t{ width:100%; border-collapse:collapse; font-size:13.5px; }
+  table.t th,table.t td{ border:1px solid var(--linea); padding:6px 10px; text-align:left; }
+  table.t .th th{ background:#eef4f8; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  table.t td.c,table.t th.c{ text-align:center; white-space:nowrap; }
+  table.t tr.pend td{ background:#f1f8fb; font-weight:600; }
+  @media print{ .barra{ display:none; } html,body{ background:#fff; } .hoja{ margin:0; box-shadow:none; max-width:none; } @page{ size:A4; margin:12mm; } }
+</style></head><body>
+  <div class="barra">
+    <button class="b1" onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>
+    <button class="b2" onclick="window.close()">Cerrar</button>
+  </div>
+  <div class="hoja">
+    <div class="top">
+      <img src="${location.origin}/trapo-logo.png" alt="TRAPO" onerror="this.style.display='none'">
+      <div class="f">Fecha: <b>${fechaHoy}</b></div>
+    </div>
+    <h1>Materiales · ${esc(serv)}</h1>
+    <div class="sub">${productos.length} producto${productos.length === 1 ? "" : "s"} · ${nPend} con pedido/compra en curso</div>
+    <table class="t">
+      <tr class="th"><th>Producto</th><th class="c">Estado</th><th class="c">Cant.</th><th class="c">Fecha</th></tr>
+      ${filas}
+    </table>
+  </div>
+</body></html>`;
+
+    const w = window.open("", "_blank");
+    if (!w) { alert("El navegador bloqueó la ventana. Permití pop-ups para generar el PDF."); return; }
+    w.document.open(); w.document.write(html); w.document.close();
   }
 
   // Oculta la cantidad cuando el estado elegido es "disponible".
