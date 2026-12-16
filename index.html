@@ -6547,13 +6547,13 @@
   const PREVIEW_CLIENTE = "Milagros Salim";
   function verComoCliente() {
     clientePreview = true;
-    deptoSel = null; deptoFiltro = "depto";
+    edSel = null; deptoSel = null; deptoFiltro = "depto";
     clienteCtx = { deptos: "cliente-deptos", hist: "cliente-historial", fact: "cliente-factura", modo: "cliente" };
     loadClienteDeptos();
   }
   function salirPreviewCliente() {
     clientePreview = false;
-    deptoSel = null; deptoFiltro = "depto";
+    edSel = null; deptoSel = null; deptoFiltro = "depto";
     clienteCtx = { deptos: "cliente-deptos", hist: "cliente-historial", fact: "cliente-factura", modo: "admin" };
     loadClienteDeptos();
   }
@@ -6584,14 +6584,18 @@
     }
   }
 
-  // Navegación: se ENTRA a un depto (deptoSel) en vez de desplegarlo en la lista,
-  // así la lista no se estira. null = lista de edificios/deptos.
+  // Navegación de 3 niveles: EDIFICIOS (edSel=null) → DEPTOS de un edificio
+  // (edSel=ei) → DETALLE de un depto (deptoSel). Así nada se estira y cada
+  // pantalla muestra una sola cosa.
+  let edSel = null;                // índice de edificio abierto, o null (lista de edificios)
   let deptoSel = null;             // { ei, depto } o null
   let deptosSubvista = {};         // "edificio||depto" -> "prog" | "hechas" | "super"
   let deptoFiltro = "depto";       // filtro GENERAL de la lista: "depto" | "prog" | "hechas" | "super"
-  function abrirDepto(ei, depto) { deptoSel = { ei, depto }; renderClienteDeptos(); }
+  function abrirEdificio(ei) { edSel = ei; deptoSel = null; renderClienteDeptos(); }
+  function volverEdificios() { edSel = null; deptoSel = null; renderClienteDeptos(); }
+  function abrirDepto(ei, depto) { edSel = ei; deptoSel = { ei, depto }; renderClienteDeptos(); }
   function volverDeptos() { deptoSel = null; renderClienteDeptos(); }
-  function setDeptoFiltro(v) { deptoFiltro = v; deptoSel = null; renderClienteDeptos(); }
+  function setDeptoFiltro(v) { deptoFiltro = v; deptoSel = null; edSel = null; renderClienteDeptos(); }
   function setDeptoSub(ei, depto, v) {
     const e = clienteData.edificios[ei]; if (!e) return;
     deptosSubvista[e.nombre + "||" + depto] = v;
@@ -6692,7 +6696,7 @@
         const hechoPend = hechas.filter(h => h.estado === "Hecho");       // "Limpio"
         const superv    = hechas.filter(h => h.estado === "Supervisado"); // "Hecho"
         const nProg = pend.length, nHecho = hechoPend.length, nSuper = superv.length;
-        const back = `<div class="hist-row" style="cursor:pointer;" onclick="volverDeptos()"><div><div class="hr-serv" style="color:var(--cyan);font-weight:700;">← Volver a la lista</div></div></div>`;
+        const back = `<div class="hist-row" style="cursor:pointer;" onclick="volverDeptos()"><div><div class="hr-serv" style="color:var(--cyan);font-weight:700;">← Volver a los deptos de ${e.nombre}</div></div></div>`;
         const codigoHtml = (e.codigo && clienteCtx.modo !== "cliente")
           ? `<div class="hr-hora" style="color:#0a7d5a;font-weight:700;padding:2px 0 6px;">🔑 Código de acceso: ${e.codigo}</div>` : "";
         const botones = puedeGestion ? `
@@ -6747,12 +6751,12 @@
     const totHecho  = todasHechas.filter(h => h.estado === "Supervisado").length;
     const chipsGen = esCli
       ? `<div class="filtro-bar" style="gap:6px;flex-wrap:wrap;">
-          ${fChip("depto", "🏠 Por depto")}
+          ${fChip("depto", "🏢 Edificios")}
           ${fChip("prog", `📅 Agendadas (${totProg})`)}
           ${fChip("hechas", `✅ Hechas (${totLimpio + totHecho})`)}
         </div>`
       : `<div class="filtro-bar" style="gap:6px;flex-wrap:wrap;">
-          ${fChip("depto", "🏠 Por depto")}
+          ${fChip("depto", "🏢 Edificios")}
           ${fChip("prog", `📅 Agendadas (${totProg})`)}
           ${fChip("hechas", `🧹 Limpias (${totLimpio})`)}
           ${fChip("super", `✅ Hechas (${totHecho})`)}
@@ -6781,31 +6785,55 @@
       return;
     }
 
-    // Vista POR DEPTO (default): lista compacta, tocar para entrar.
-    cont.innerHTML = topBar + bannerSinStock + chipsGen + eds.map((e, ei) => {
-      if (!visibleEd(e)) return "";
+    // Fila de un depto dentro de un edificio (tocás para ver su detalle).
+    const renderDeptoRow = (e, ei, d) => {
+      const pend = d.pendientes || [];
+      const hechas = todasHechas.filter(h => h.edificio === e.nombre && h.depto === d.depto);
+      const nHecho = hechas.filter(h => h.estado === "Hecho").length;        // "Limpio"
+      const nSuper = hechas.filter(h => h.estado === "Supervisado").length;  // "Hecho"
+      const estado = pend.length
+        ? `<span style="color:#c2410c;font-weight:700;">📅 ${pend.length} agendada${pend.length > 1 ? "s" : ""}</span>`
+        : `<span style="color:var(--gray);">Sin limpiezas agendadas</span>`;
+      const resumen = esCli
+        ? ((nHecho + nSuper) ? ` · <span style="color:#16a34a;font-weight:700;">✅ ${nHecho + nSuper} hecha${(nHecho + nSuper) > 1 ? "s" : ""}</span>` : "")
+        : (nHecho ? ` · <span style="color:#16a34a;font-weight:400;">🧹 ${nHecho}</span>` : "") +
+          (nSuper ? ` · <span style="color:#4f46e5;font-weight:400;">✅ ${nSuper}</span>` : "");
+      return `
+        <div class="hist-row" style="cursor:pointer;" onclick="abrirDepto(${ei}, '${esc(d.depto)}')">
+          <div><div class="hr-serv">🏠 Depto ${d.depto} · ${estado}${resumen}</div></div>
+          <span style="color:var(--gray);font-size:18px;flex-shrink:0;">›</span>
+        </div>`;
+    };
+
+    // ===== Nivel 2: entraste a un EDIFICIO → lista de sus deptos =====
+    if (edSel !== null && eds[edSel] && visibleEd(eds[edSel])) {
+      const e = eds[edSel];
       const codigoHtml = (e.codigo && clienteCtx.modo !== "cliente")
         ? `<div class="hr-hora" style="color:#0a7d5a;font-weight:700;padding:2px 0 6px;">🔑 Código de acceso: ${e.codigo}</div>` : "";
-      const deptosRows = e.deptos.map(d => {
-        const pend = d.pendientes || [];
-        const hechas = todasHechas.filter(h => h.edificio === e.nombre && h.depto === d.depto);
-        const nHecho = hechas.filter(h => h.estado === "Hecho").length;        // "Limpio"
-        const nSuper = hechas.filter(h => h.estado === "Supervisado").length;  // "Hecho"
-        const estado = pend.length
-          ? `<span style="color:#c2410c;font-weight:700;">📅 ${pend.length} agendada${pend.length > 1 ? "s" : ""}</span>`
-          : `<span style="color:var(--gray);">Sin limpiezas agendadas</span>`;
-        const resumen = esCli
-          ? ((nHecho + nSuper) ? ` · <span style="color:#16a34a;font-weight:700;">✅ ${nHecho + nSuper} hecha${(nHecho + nSuper) > 1 ? "s" : ""}</span>` : "")
-          : (nHecho ? ` · <span style="color:#16a34a;font-weight:400;">🧹 ${nHecho}</span>` : "") +
-            (nSuper ? ` · <span style="color:#4f46e5;font-weight:400;">✅ ${nSuper}</span>` : "");
-        return `
-          <div class="hist-row" style="cursor:pointer;" onclick="abrirDepto(${ei}, '${esc(d.depto)}')">
-            <div><div class="hr-serv">🏠 Depto ${d.depto} · ${estado}${resumen}</div></div>
-            <span style="color:var(--gray);font-size:18px;flex-shrink:0;">›</span>
-          </div>`;
-      }).join("");
-      return `<div class="hist-day"><div class="hist-day-label">🏢 ${e.nombre}</div>${codigoHtml}${deptosRows}</div>`;
+      const back = `<div class="hist-row" style="cursor:pointer;" onclick="volverEdificios()"><div><div class="hr-serv" style="color:var(--cyan);font-weight:700;">← Volver a edificios</div></div></div>`;
+      const rows = e.deptos.map(d => renderDeptoRow(e, edSel, d)).join("");
+      cont.innerHTML = topBar + bannerSinStock + chipsGen + `<div class="hist-day">${back}<div class="hist-day-label">🏢 ${e.nombre}</div>${codigoHtml}${rows}</div>`;
+      return;
+    }
+
+    // ===== Nivel 1: lista de EDIFICIOS (tocás uno para ver sus deptos) =====
+    edSel = null;
+    const filasEd = eds.map((e, ei) => {
+      if (!visibleEd(e)) return "";
+      let bAgend = 0; e.deptos.forEach(d => bAgend += (d.pendientes || []).length);
+      const bHechas = todasHechas.filter(h => h.edificio === e.nombre).length;
+      const nDep = e.deptos.length;
+      const resumen =
+        `<span style="color:var(--gray);">${nDep} depto${nDep > 1 ? "s" : ""}</span>`
+        + (bAgend ? ` · <span style="color:#c2410c;font-weight:700;">📅 ${bAgend} agendada${bAgend > 1 ? "s" : ""}</span>` : "")
+        + (bHechas ? ` · <span style="color:#16a34a;font-weight:700;">✅ ${bHechas} hecha${bHechas > 1 ? "s" : ""}</span>` : "");
+      return `
+        <div class="hist-row" style="cursor:pointer;" onclick="abrirEdificio(${ei})">
+          <div><div class="hr-serv">🏢 ${e.nombre}</div><div class="hr-hora">${resumen}</div></div>
+          <span style="color:var(--gray);font-size:20px;flex-shrink:0;">›</span>
+        </div>`;
     }).join("");
+    cont.innerHTML = topBar + bannerSinStock + chipsGen + `<div class="hist-day"><div class="hist-day-label">🏢 Edificios</div>${filasEd}</div>`;
   }
 
   // Lista de compra del admin: consumibles marcados "sin stock" en algún depto.
