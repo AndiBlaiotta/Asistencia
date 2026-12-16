@@ -1272,7 +1272,8 @@
     <div class="modal-sub" id="modal-mes-nov-sub"></div>
     <label for="modal-mes-nov-sel">¿De qué mes necesitás las novedades?</label>
     <select id="modal-mes-nov-sel"></select>
-    <button class="btn btn-primary" style="margin-top:14px;" onclick="confirmarDescargaNovedades()">⬇️ Descargar Excel</button>
+    <button class="btn btn-primary" style="margin-top:14px;" onclick="confirmarDescargaNovedades()">⬇️ Descargar PDF</button>
+    <button class="btn btn-cambiar" style="margin-top:8px;" onclick="confirmarDescargaNovedadesExcel()">⬇️ Descargar Excel</button>
     <button class="btn btn-cambiar" onclick="cerrarDescargaNovedades()">Cancelar</button>
   </div>
 </div>
@@ -5529,7 +5530,7 @@
     const mesesSet = [...new Set(recEmp.flatMap(r => (r.dias || []).map(d => mesKey(d.fecha))))]
       .filter(k => k && k !== "0000-00").sort().reverse();
     const barHtml = filtroBarHtml("nov", st, { empleados, meses: mesesSet });
-    const dlHtml = `<button class="btn btn-primary" style="margin-bottom:12px;" onclick="abrirDescargaNovedades()">⬇️ Descargar planilla (Excel)</button>`;
+    const dlHtml = `<button class="btn btn-primary" style="margin-bottom:12px;" onclick="abrirDescargaNovedades()">⬇️ Descargar planilla (PDF)</button>`;
 
     const cuerpo = recEmp.map(r => {
       const nf = novedadesFiltradas(r, st);
@@ -5606,8 +5607,14 @@
   function cerrarDescargaNovedades() {
     document.getElementById("modal-mes-nov").style.display = "none";
   }
-  // Confirma el mes elegido y baja el CSV de ese mes (respetando el empleado).
+  // Confirma el mes elegido y baja la planilla del mes (respetando el empleado).
+  // Por defecto PDF (como los otros exports); el botón "Excel" usa el otro.
   function confirmarDescargaNovedades() {
+    const mes = document.getElementById("modal-mes-nov-sel").value;
+    cerrarDescargaNovedades();
+    exportarNovedadesPDF({ emp: filtroState("nov").emp, periodo: mes, desde: "", hasta: "" });
+  }
+  function confirmarDescargaNovedadesExcel() {
     const mes = document.getElementById("modal-mes-nov-sel").value;
     cerrarDescargaNovedades();
     exportarNovedadesExcel({ emp: filtroState("nov").emp, periodo: mes, desde: "", hasta: "" });
@@ -5807,6 +5814,124 @@
     a.download = `novedades_${st.emp ? st.emp.replace(/\s+/g, "-") + "_" : ""}${suf}.xlsx`;
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     URL.revokeObjectURL(url);
+  }
+
+  // Planilla de novedades como PDF imprimible (mismo estilo/colores de empresa que
+  // los otros exports — azul TRAPO). Una banda por empleado con su resumen (días
+  // trabajados + ausencias just/injust) y una tabla de novedades; la celda "Tipo"
+  // va pintada con el color de su categoría (verde/rojo/azul/violeta), con una
+  // leyenda de referencias arriba. `st` = { emp, periodo, desde, hasta }.
+  function exportarNovedadesPDF(st) {
+    const records = adminNovedadesCache || [];
+    const recEmp = st.emp ? records.filter(r => r.empleado === st.emp) : records;
+    const esc = s => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const periodoTxt = st.periodo === "all" ? "Todos los meses" : mesLabel(st.periodo);
+
+    const hoy = new Date();
+    const dd = String(hoy.getDate()).padStart(2, "0");
+    const mm = String(hoy.getMonth() + 1).padStart(2, "0");
+    const fechaHoy = `${dd}/${mm}/${hoy.getFullYear()}`;
+
+    const legendCats = [
+      { bg: "#bbf7d0", fg: "#065f46", lbl: "Feriado trabajado" },
+      { bg: "#fecaca", fg: "#991b1b", lbl: "Feriado no trabajado" },
+      { bg: "#bfdbfe", fg: "#1e40af", lbl: "Domingo" },
+      { bg: "#ddd6fe", fg: "#5b21b6", lbl: "Horas extra" }
+    ];
+    const leyenda = legendCats.map(c =>
+      `<span class="chip" style="background:${c.bg};color:${c.fg};">${c.lbl}</span>`).join("");
+
+    const bloques = recEmp.map(r => {
+      const nf = novedadesFiltradas(r, st);
+      const rs = resumenNovedades(r, st);
+      const resumenTxt = `✅ <b>Días trabajados:</b> ${rs.trab} &nbsp;·&nbsp; 🚫 <b>Ausencias:</b> ${rs.totalAus} `
+        + `(<span style="color:#16a34a;">${rs.just} justificada${rs.just === 1 ? "" : "s"}</span>, `
+        + `<span style="color:#dc2626;">${rs.inj} injustificada${rs.inj === 1 ? "" : "s"}</span>`
+        + `${rs.sinClas ? ` · <span style="color:#b45309;">${rs.sinClas} sin clasificar</span>` : ""})`;
+
+      const filas = (nf.dias || []).slice().sort((a, b) => fechaKey(a.fecha) - fechaKey(b.fecha)).map(d => {
+        let tipoLbl, detalle, mins;
+        if (d.tipo === "Feriado" && d.trabajado) {
+          tipoLbl = "Feriado"; detalle = "Trabajó el feriado" + (d.servicio ? " · " + d.servicio : ""); mins = d.minutos || 0;
+        } else if (d.tipo === "Feriado") {
+          tipoLbl = "Feriado"; detalle = "No trabajó el feriado" + (d.servicio ? " (" + d.servicio + ")" : ""); mins = 0;
+        } else if (d.tipo === "Domingo") {
+          tipoLbl = "Domingo"; detalle = "Trabajó domingo" + (d.servicio ? " · " + d.servicio : ""); mins = d.minutos || 0;
+        } else {
+          tipoLbl = "Horas extra"; detalle = fmtMinutos(d.minutos) + " sobre la cuota del día"; mins = d.minutos || 0;
+        }
+        const cat = novCategoria(tipoLbl, detalle);
+        const horas = mins ? fmtMinutos(mins) : "—";
+        return `<tr>
+            <td>${esc(diaSemanaNombre(d.fecha))} ${esc(d.fecha)}</td>
+            <td class="c" style="background:${cat.bg};color:${cat.fg};font-weight:700;">${esc(cat.lbl)}</td>
+            <td>${esc(detalle)}</td>
+            <td class="c">${esc(horas)}</td>
+          </tr>`;
+      }).join("");
+
+      const tabla = filas
+        ? `<table class="t"><tr class="th"><th>Fecha</th><th class="c">Tipo</th><th>Detalle</th><th class="c">Horas</th></tr>${filas}</table>`
+        : `<div class="vacio">Sin otras novedades en el período.</div>`;
+
+      return `<div class="emp">
+          <div class="emp-h">👤 ${esc(r.empleado)}</div>
+          <div class="emp-res">${resumenTxt}</div>
+          ${tabla}
+        </div>`;
+    }).join("");
+
+    const html = `<!doctype html><html lang="es"><head><meta charset="utf-8">
+<title>Novedades${st.emp ? " · " + esc(st.emp) : ""} · ${esc(periodoTxt)}</title>
+<style>
+  :root{ --azul:#1a8fbe; --azuld:#0f5e82; --tinta:#1a2730; --linea:#cbd5e1; }
+  *{ box-sizing:border-box; margin:0; padding:0; }
+  html,body{ background:#e9eef2; }
+  body{ font-family:-apple-system,"Segoe UI",Roboto,Arial,sans-serif; color:var(--tinta); }
+  .barra{ position:sticky; top:0; display:flex; gap:10px; justify-content:center; padding:12px; background:#0f172a; }
+  .barra button{ font:600 14px/1 system-ui; padding:10px 16px; border-radius:8px; border:0; cursor:pointer; }
+  .b1{ background:var(--azul); color:#fff; } .b2{ background:#334155; color:#fff; }
+  .hoja{ max-width:800px; margin:16px auto; background:#fff; padding:28px 30px 40px; box-shadow:0 6px 24px rgba(0,0,0,.14); }
+  .top{ display:flex; justify-content:space-between; align-items:flex-end; border-bottom:3px solid var(--azul); padding-bottom:10px; margin-bottom:6px; }
+  .top img{ height:40px; }
+  .top .f{ font-size:14px; color:#475569; }
+  h1{ font-size:21px; color:var(--azuld); margin:14px 0 2px; }
+  .sub{ font-size:14px; color:#475569; margin-bottom:12px; }
+  .ref{ background:#eef2f7; border:1px solid var(--linea); border-radius:8px; padding:10px 12px; margin-bottom:16px; }
+  .ref .rt{ font-size:12px; color:#475569; font-weight:700; text-transform:uppercase; letter-spacing:.03em; margin-bottom:7px; }
+  .chip{ display:inline-block; font-size:12.5px; font-weight:700; padding:4px 10px; border-radius:20px; margin:3px 5px 3px 0; }
+  .emp{ margin-bottom:20px; break-inside:avoid; }
+  .emp-h{ background:var(--azul); color:#fff; font-weight:700; font-size:15px; padding:8px 12px; border-radius:7px 7px 0 0; }
+  .emp-res{ background:#eef6fb; color:var(--azuld); font-size:13px; padding:7px 12px; border:1px solid #d6e6f0; border-top:none; }
+  table.t{ width:100%; border-collapse:collapse; font-size:13px; }
+  table.t th,table.t td{ border:1px solid var(--linea); padding:6px 9px; text-align:left; vertical-align:top; }
+  table.t .th th{ background:#eef4f8; font-size:11px; text-transform:uppercase; letter-spacing:.04em; }
+  table.t td.c,table.t th.c{ text-align:center; white-space:nowrap; }
+  .vacio{ color:#64748b; font-size:13px; padding:9px 12px; border:1px solid var(--linea); border-top:none; }
+  @media print{ .barra{ display:none; } html,body{ background:#fff; } .hoja{ margin:0; box-shadow:none; max-width:none; } @page{ size:A4; margin:12mm; } }
+</style></head><body>
+  <div class="barra">
+    <button class="b1" onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>
+    <button class="b2" onclick="window.close()">Cerrar</button>
+  </div>
+  <div class="hoja">
+    <div class="top">
+      <img src="${location.origin}/trapo-logo.png" alt="TRAPO" onerror="this.style.display='none'">
+      <div class="f">Fecha: <b>${fechaHoy}</b></div>
+    </div>
+    <h1>Planilla de novedades</h1>
+    <div class="sub">${st.emp ? esc(st.emp) : "Todos los empleados"} · ${esc(periodoTxt)}</div>
+    <div class="ref">
+      <div class="rt">Referencias — color de la columna «Tipo»</div>
+      ${leyenda}
+    </div>
+    ${bloques || `<div class="vacio" style="border:1px solid var(--linea);border-radius:8px;">Sin datos.</div>`}
+  </div>
+</body></html>`;
+
+    const w = window.open("", "_blank");
+    if (!w) { alert("El navegador bloqueó la ventana. Permití pop-ups para generar el PDF."); return; }
+    w.document.open(); w.document.write(html); w.document.close();
   }
 
   // ---------- SERVICIOS Y DOMICILIOS (admin) ----------
