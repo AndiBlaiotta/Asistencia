@@ -1445,10 +1445,30 @@
   // que los deptos aparezcan como servicios de las personas de deptos (que no tienen
   // servicios fijos en SERVICIOS). Cambiar = tocar los dos (acá y en el backend).
   const CLIENTE_EDIFICIOS_FRONT = [
-    { nombre: "Ravignani 2314, Palermo", deptos: ["101", "102", "201", "202", "401", "402", "501", "502", "701", "802"] },
+    { nombre: "Ravignani 2314, Palermo", deptos: ["101", "102", "201", "202", "301", "401", "402", "501", "502", "701", "802"] },
     { nombre: "Av. Cordoba 4340",        deptos: ["Torre 1, 406"] },
     { nombre: "Juana Manso 1551",        deptos: ["Torre B, 208 B", "Torre B, 210 B"] }
   ];
+  // Dueño de cada depto (para los remitos: 1 remito por dueño, cada depto un ítem).
+  // Clave = "edificio||depto". Cambiar acá cuando cambie un dueño.
+  const DEPTO_DUENOS = {
+    "Ravignani 2314, Palermo||101": "Gustavo Crespo",
+    "Ravignani 2314, Palermo||102": "Gustavo Crespo",
+    "Ravignani 2314, Palermo||201": "Gustavo Crespo",
+    "Ravignani 2314, Palermo||202": "Gustavo Crespo",
+    "Ravignani 2314, Palermo||401": "Gustavo Crespo",
+    "Ravignani 2314, Palermo||402": "Gustavo Crespo",
+    "Juana Manso 1551||Torre B, 210 B": "Gustavo Crespo",
+    "Juana Manso 1551||Torre B, 208 B": "Juan Mallmann",
+    "Ravignani 2314, Palermo||301": "Veronica Chieffo",
+    "Ravignani 2314, Palermo||802": "Veronica Chieffo",
+    "Ravignani 2314, Palermo||501": "Juan Pablo Romero",
+    "Ravignani 2314, Palermo||502": "Judith Robles",
+    "Ravignani 2314, Palermo||701": "Camel Salim",
+    "Av. Cordoba 4340||Torre 1, 406": "Vanesa Del Boca"
+  };
+  function duenoDe(edificio, depto) { return DEPTO_DUENOS[edificio + "||" + depto] || "Sin dueño asignado"; }
+
   // Edificios como "servicios" para las vistas de admin (se ficha por edificio; el
   // nombre del servicio ES el edificio, igual que en misDeptosFichables).
   function deptosServiciosFront() {
@@ -7147,27 +7167,36 @@
     if (!facturaMes || meses.indexOf(facturaMes) === -1) facturaMes = meses[0];
     const delMes = hechas.filter(s => mesKey(s.fecha) === facturaMes);
 
-    const porEdificio = {};
+    // Agrupo por DUEÑO (1 remito por dueño); dentro, por depto.
+    const porDueno = {};
     delMes.forEach(s => {
-      const ed = porEdificio[s.edificio] || (porEdificio[s.edificio] = {});
-      (ed[s.depto] = ed[s.depto] || []).push(s);
+      const dn = duenoDe(s.edificio, s.depto);
+      const d = porDueno[dn] || (porDueno[dn] = {});
+      (d[s.edificio + "||" + s.depto] = d[s.edificio + "||" + s.depto] || { edificio: s.edificio, depto: s.depto, visitas: [] }).visitas.push(s);
     });
     let totalGeneral = 0;
-    const cuerpo = Object.keys(porEdificio).sort().map(ed => {
-      const deptos = porEdificio[ed];
-      const filas = Object.keys(deptos).sort().map(dep => {
-        const visitas = deptos[dep].slice().sort((a, b) => fechaKey(a.fecha) - fechaKey(b.fecha));
+    const cuerpo = Object.keys(porDueno).sort().map(dn => {
+      const deptos = Object.values(porDueno[dn]).sort((a, b) =>
+        (a.edificio + a.depto).localeCompare(b.edificio + b.depto));
+      let totalDueno = 0;
+      const filas = deptos.map(dd => {
+        const visitas = dd.visitas.slice().sort((a, b) => fechaKey(a.fecha) - fechaKey(b.fecha));
         const sub = visitas.length * COSTO_VISITA;
-        totalGeneral += sub;
+        totalDueno += sub;
         const visHtml = visitas.map(v => `<div class="hr-hora">📅 ${fechaConDia(v.fecha)} · ${fmtPesos(COSTO_VISITA)}</div>`).join("");
-        const remBtn = esAdmin
-          ? `<button class="btn-mini btn-cambiar" style="margin:0;" onclick="generarRemito('${ed.replace(/'/g, "\\'")}','${dep.replace(/'/g, "\\'")}')">🧾 Remito</button>` : "";
         return `<div class="hist-row"><div>
-            <div class="hr-serv">🏠 Depto ${dep} · ${visitas.length} ${visitas.length === 1 ? "visita" : "visitas"}</div>
+            <div class="hr-serv">🏠 Depto ${dd.depto} · ${dd.edificio} · ${visitas.length} ${visitas.length === 1 ? "visita" : "visitas"}</div>
             ${visHtml}
-          </div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex-shrink:0;"><span class="badge badge-entrada">${fmtPesos(sub)}</span>${remBtn}</div></div>`;
+          </div><span class="badge badge-entrada" style="flex-shrink:0;">${fmtPesos(sub)}</span></div>`;
       }).join("");
-      return `<div class="hist-day"><div class="hist-day-label">🏢 ${ed}</div>${filas}</div>`;
+      totalGeneral += totalDueno;
+      const remBtn = esAdmin
+        ? `<button class="btn-mini btn-cambiar" style="margin:0;" onclick="generarRemitoDueno('${dn.replace(/'/g, "\\'")}')">🧾 Remito de ${dn}</button>` : "";
+      return `<div class="hist-day">
+          <div class="hist-day-label" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span>👤 ${dn} · <b>${fmtPesos(totalDueno)}</b></span>${remBtn}
+          </div>${filas}
+        </div>`;
     }).join("");
 
     const selector = `<div class="filtro-bar">
@@ -7192,8 +7221,8 @@
     const hechas = ((clienteData && clienteData.hechas) || []).filter(s => s.estado === "Supervisado");
     const delMes = hechas.filter(s => mesKey(s.fecha) === facturaMes).slice()
       .sort((a, b) => (a.edificio + "||" + a.depto).localeCompare(b.edificio + "||" + b.depto) || fechaKey(a.fecha) - fechaKey(b.fecha));
-    const rows = [["Edificio", "Depto", "Fecha", "Día", "Valor visita"]];
-    delMes.forEach(s => rows.push([s.edificio, s.depto, s.fecha, diaSemanaNombre(s.fecha), COSTO_VISITA]));
+    const rows = [["Dueño", "Edificio", "Depto", "Fecha", "Día", "Valor visita"]];
+    delMes.forEach(s => rows.push([duenoDe(s.edificio, s.depto), s.edificio, s.depto, s.fecha, diaSemanaNombre(s.fecha), COSTO_VISITA]));
     rows.push(["", "", "", "TOTAL (" + delMes.length + " visitas)", delMes.length * COSTO_VISITA]);
     const csv = "﻿" + rows.map(row => row.map(csvCampo).join(",")).join("\r\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -7210,18 +7239,30 @@
   // un edificio+depto en el mes seleccionado (facturaMes). Cantidad = visitas "Hecho"
   // (estado interno Supervisado) de ese depto en el mes. Se abre en una ventana para
   // imprimir / guardar como PDF. El logo se sirve del mismo origen (location.origin).
-  function generarRemito(edificio, depto) {
+  // Un remito por DUEÑO: junta todas las visitas facturables (Supervisado, mes elegido)
+  // de los deptos de ese dueño; cada depto es un ítem. Total = suma de todos.
+  function generarRemitoDueno(dueno) {
     if (clienteCtx.modo !== "admin") return;
     const visitas = ((clienteData && clienteData.hechas) || []).filter(s =>
-      s.estado === "Supervisado" && s.edificio === edificio && s.depto === depto && mesKey(s.fecha) === facturaMes);
-    const cantidad = visitas.length;
-    if (!cantidad) { alert("No hay visitas facturables para ese depto en el mes elegido."); return; }
-    const total = cantidad * COSTO_VISITA;
+      s.estado === "Supervisado" && mesKey(s.fecha) === facturaMes && duenoDe(s.edificio, s.depto) === dueno);
+    if (!visitas.length) { alert("No hay visitas facturables de " + dueno + " en el mes elegido."); return; }
+    // Agrupo por depto → un ítem por depto.
+    const porDepto = {};
+    visitas.forEach(s => {
+      const k = s.edificio + "||" + s.depto;
+      (porDepto[k] = porDepto[k] || { edificio: s.edificio, depto: s.depto, cant: 0 }).cant++;
+    });
+    const items = Object.values(porDepto)
+      .sort((a, b) => (a.edificio + a.depto).localeCompare(b.edificio + b.depto))
+      .map(dd => ({
+        servicio: `Por servicio de limpieza del departamento ${dd.depto} en el edificio de la calle ${dd.edificio}. Con lavado y reposición de ropa blanca.`,
+        cantidad: dd.cant, precio: COSTO_VISITA, total: dd.cant * COSTO_VISITA
+      }));
+    const total = items.reduce((a, it) => a + it.total, 0);
     const hoy = new Date();
     const p2 = n => String(n).padStart(2, "0");
     const fecha = `${p2(hoy.getDate())}/${p2(hoy.getMonth() + 1)}/${hoy.getFullYear()}`;
-    const html = remitoHtml({ fecha, edificio, depto, cantidad, precio: COSTO_VISITA, total,
-      logo: location.origin + "/trapo-logo.png" });
+    const html = remitoHtml({ fecha, nombre: dueno, items, total, logo: location.origin + "/trapo-logo.png" });
     const w = window.open("", "_blank");
     if (!w) { alert("El navegador bloqueó la ventana. Permití pop-ups para generar el remito."); return; }
     w.document.open(); w.document.write(html); w.document.close();
@@ -7229,10 +7270,16 @@
 
   function remitoHtml(d) {
     const pesos = n => "$" + (n || 0).toLocaleString("es-AR");
-    const servicio = `Por servicio de limpieza del departamento ${d.depto} en el edificio de la calle ${d.edificio}. Con lavado y reposición de ropa blanca.`;
     const dato = (lab, val) => `<div class="dato"><span class="lab">${lab}</span><span class="val">${val || ""}</span></div>`;
+    // Una fila por ítem (depto) + fila de TOTAL general. Relleno con filas vacías
+    // para que la tabla ocupe lindo si hay pocos ítems.
+    const filasItems = (d.items || []).map(it =>
+      `<tr><td>${it.servicio}</td><td class="c">${it.cantidad}</td><td class="c">${pesos(it.precio)}</td><td class="c">${pesos(it.total)}</td></tr>`).join("");
+    const vacias = Math.max(0, 2 - (d.items || []).length);
+    const filasVacias = "<tr><td></td><td></td><td></td><td></td></tr>".repeat(vacias);
+    const filaTotal = `<tr><td colspan="3" class="c" style="font-weight:700;">TOTAL</td><td class="c" style="font-weight:700;">${pesos(d.total)}</td></tr>`;
     return `<!doctype html><html lang="es"><head><meta charset="utf-8">
-<title>Remito · ${d.edificio} · Depto ${d.depto}</title>
+<title>Remito · ${d.nombre}</title>
 <style>
   :root{ --azul:#1b9dd9; --azuld:#1668a0; --tinta:#1a1a1a; }
   *{ box-sizing:border-box; margin:0; padding:0; }
@@ -7242,7 +7289,8 @@
   .barra button{ font:600 14px/1 system-ui; padding:10px 16px; border-radius:8px; border:0; cursor:pointer; }
   .b1{ background:var(--azul); color:#fff; } .b2{ background:#334155; color:#fff; }
   .hoja{ width:210mm; min-height:297mm; margin:16px auto; background:#fff; position:relative;
-         padding:20mm 16mm 0; box-shadow:0 6px 30px rgba(0,0,0,.18); overflow:hidden; }
+         padding:18mm 16mm 0; box-shadow:0 6px 30px rgba(0,0,0,.18); overflow:hidden;
+         display:flex; flex-direction:column; }
   .thin{ font-family:'Century Gothic','Questrial','Trebuchet MS',system-ui,sans-serif; font-weight:300; }
   .dots{ position:absolute; display:grid; grid-template-columns:repeat(6,10px); gap:10px; }
   .dots i{ width:3px; height:3px; border-radius:50%; background:#c7ccd1; display:block; }
@@ -7253,18 +7301,18 @@
   .titulo{ font-size:40px; letter-spacing:.06em; }
   .fecha{ text-align:right; font-size:17px; margin-top:4mm; }
   .fecha b{ font-weight:600; }
-  .datos{ margin:8mm 0 6mm; max-width:120mm; }
-  .dato{ display:flex; align-items:flex-end; gap:8px; margin-bottom:5mm; }
+  .datos{ margin:6mm 0 4mm; max-width:120mm; }
+  .dato{ display:flex; align-items:flex-end; gap:8px; margin-bottom:3.5mm; }
   .dato .lab{ font-size:15px; white-space:nowrap; }
   .dato .val{ flex:1; border-bottom:1.5px solid #222; min-height:20px; font-size:15px; font-weight:600; padding:0 4px 2px; }
   table{ width:100%; border-collapse:collapse; margin:4mm 0 8mm; }
   th,td{ border:1.3px solid #222; padding:10px 12px; }
   th{ font-weight:300; font-size:19px; letter-spacing:.06em; text-align:center; }
-  td{ font-size:14px; vertical-align:top; height:26mm; }
+  td{ font-size:14px; vertical-align:top; height:13mm; }
   td.c{ text-align:center; vertical-align:middle; font-size:15px; }
   .acl-t{ color:var(--azuld); font-weight:800; letter-spacing:.04em; }
   .acl{ font-size:14px; line-height:1.5; max-width:130mm; }
-  .pie{ position:absolute; left:0; right:0; bottom:0; }
+  .pie{ margin:auto -16mm 0; }
   .pie .band{ background:var(--azul); height:30mm; display:flex; align-items:center; justify-content:center; gap:40mm;
               color:#fff; font-size:15px; }
   .pie .band span{ display:inline-flex; align-items:center; gap:8px; }
@@ -7288,8 +7336,8 @@
     <div style="position:relative;">
       <div class="dots" style="top:2mm;right:2mm;">${'<i></i>'.repeat(36)}</div>
       <div class="datos">
-        ${dato("Nombre:", d.edificio)}
-        ${dato("Identificacón (depto):", d.depto)}
+        ${dato("Nombre:", d.nombre)}
+        ${dato("Identificacón (depto):", "")}
         ${dato("Empresa:", "")}
         ${dato("Teléfono:", "")}
         ${dato("Correo:", "")}
@@ -7297,8 +7345,9 @@
     </div>
     <table>
       <tr><th class="thin">SERVICIO</th><th class="thin">CANTIDAD</th><th class="thin">PRECIO</th><th class="thin">TOTAL</th></tr>
-      <tr><td>${servicio}</td><td class="c">${d.cantidad}</td><td class="c">${pesos(d.precio)}</td><td class="c">${pesos(d.total)}</td></tr>
-      <tr><td></td><td></td><td></td><td></td></tr>
+      ${filasItems}
+      ${filasVacias}
+      ${filaTotal}
     </table>
     <div class="acl"><span class="acl-t">ACLARACIONES:</span><br>
       El pago del servicio debe realizarse del 1 al 5 día de cada mes posterior a la facturación. Luego de este periodo se aplicará un aumento del 0,25% diario</div>
