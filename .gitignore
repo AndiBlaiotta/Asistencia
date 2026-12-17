@@ -8,3 +8,9 @@ CLAUDE.md
 
 # Supabase CLI temp
 supabase/.temp/
+
+# Config local de Claude (contiene permisos/tokens; nunca al repo)
+.claude/
+
+# Token de deploy de Supabase (secreto, nunca al repo)
+.supabase-token
