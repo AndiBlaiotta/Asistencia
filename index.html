@@ -290,6 +290,10 @@
     .service-card .s-nombre { font-size: 14px; font-weight: 700; color: var(--black); overflow-wrap: anywhere; }
     .service-card .s-dir    { font-size: 11px; color: var(--gray); margin-top: 3px; font-weight: 500; overflow-wrap: anywhere; }
     .service-card .s-arrow  { font-size: 20px; color: var(--cyan); margin-left: 10px; flex-shrink: 0; font-weight: 700; }
+    /* Estas clases se reusan en tarjetas del admin FUERA de .service-card (filas
+       flex con texto libre: motivo, servicios, nombres). Sin esto, un token largo
+       no corta, empuja la fila y queda clipeado por overflow-x:hidden. Global. */
+    .s-nombre, .s-dir, .sb-nombre, .sb-dir { overflow-wrap: anywhere; }
 
     /* ---- SERVICIO SELECCIONADO ---- */
     .selected-banner {
@@ -3335,7 +3339,7 @@
       return `
         <div style="border:1.5px solid var(--border);border-left:4px solid #9333ea;border-radius:12px;padding:14px 16px;margin-bottom:12px;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-            <div>
+            <div style="min-width:0;">
               <div class="s-nombre">🔄 ${fechaConDia(r.fecha)}</div>
               <div class="s-dir">${r.soyCompanero ? `${r.solicitante} te pide cambiar` : `Le pediste a ${r.companero}`}</div>
               <div class="s-dir">Vos hacés: <b>${yoHago}</b> · ${otro} hace: <b>${otroHace}</b></div>
@@ -4887,7 +4891,7 @@
       return `
         <div style="border:1.5px solid var(--border);border-left:4px solid var(--cyan);border-radius:12px;padding:14px 16px;margin-bottom:12px;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-            <div>
+            <div style="min-width:0;">
               <div class="s-nombre">${pm.empleado}</div>
               <div class="s-dir">${tipoPermisoLabel(pm.tipo)} · ${pm.servicio} · ${fechaConDia(pm.fecha)} · ${hora24(pm.hora)}${pm.motivo ? " · " + pm.motivo : ""}</div>
             </div>
@@ -4941,7 +4945,7 @@
       return `
         <div style="border:1.5px solid var(--border);border-left:4px solid var(--cyan);border-radius:12px;padding:14px 16px;margin-bottom:12px;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-            <div>
+            <div style="min-width:0;">
               <div class="s-nombre">${v.empleado}</div>
               <div class="s-dir">${tipoLicenciaLabel(v.tipo)} · ${fechaConDia(v.desde)} → ${fechaConDia(v.hasta)} · ${v.dias} ${v.dias == 1 ? "día" : "días"}</div>
             </div>
@@ -5234,7 +5238,7 @@
       return `
         <div style="border:1.5px solid var(--border);border-left:4px solid #9333ea;border-radius:12px;padding:14px 16px;margin-bottom:12px;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-            <div>
+            <div style="min-width:0;">
               <div class="s-nombre">🔄 ${fechaConDia(r.fecha)}</div>
               <div class="s-dir"><b>${r.solicitante}</b> (${r.servSolicitante}) ↔ <b>${r.companero}</b> (${r.servCompanero})</div>
               <div class="s-dir">Ese día: ${r.solicitante} hace <b>${r.servCompanero}</b> · ${r.companero} hace <b>${r.servSolicitante}</b></div>
@@ -6326,6 +6330,42 @@
   // ---------- FINALES DE OBRA (admin) ----------
   let adminFinalesCache = null;
   let finalObraEditId = null; // id del final de obra en edición (null = alta nueva)
+  let finalesFiltro = "agendadas";          // "agendadas" | "realizadas" | "todas"
+  const finalesSeriesAbiertas = new Set();  // claves de serie cuyo detalle de fechas está desplegado
+
+  function setFinalesFiltro(v) { finalesFiltro = v; renderAdminFinales(); }
+  function toggleSerieFinal(k) {
+    if (finalesSeriesAbiertas.has(k)) finalesSeriesAbiertas.delete(k);
+    else finalesSeriesAbiertas.add(k);
+    renderAdminFinales();
+  }
+
+  // Lista de días de la semana presentes en un set de fechas, en orden L→D y
+  // con el formato "Lunes, Miércoles y Viernes".
+  function diasDeSemanaTexto(fechas) {
+    const orden = [1, 2, 3, 4, 5, 6, 0]; // Lun..Sáb, Dom al final
+    const pres = new Set(fechas.map(f => diaSemanaNum(f)).filter(n => n >= 0));
+    const nombres = orden.filter(n => pres.has(n)).map(n => DIAS_SEMANA[n]);
+    if (nombres.length <= 1) return nombres.join("");
+    return nombres.slice(0, -1).join(", ") + " y " + nombres[nombres.length - 1];
+  }
+
+  // Resumen de un grupo de eventos (serie o varias fechas iguales): días de la
+  // semana + horario + rango de fechas + empleados.
+  function resumenGrupoFinal(items) {
+    const fechas = items.map(r => r.fecha);
+    const ordenadas = items.slice().sort((a, b) => dmyToInt(a.fecha) - dmyToInt(b.fecha));
+    const horarios = Array.from(new Set(items.map(r => hora24(r.inicio) + "–" + hora24(r.fin))));
+    const emps = Array.from(new Set(items.flatMap(r => r.empleados || []))).sort((a, b) => a.localeCompare(b));
+    return {
+      dias: diasDeSemanaTexto(fechas),
+      horario: horarios.length === 1 ? horarios[0] : "horarios varios",
+      desde: ordenadas[0].fecha,
+      hasta: ordenadas[ordenadas.length - 1].fecha,
+      empleados: emps,
+      count: items.length
+    };
+  }
   let foConflictSig = "";     // firma (empleados+fecha) del panel de conflictos mostrado
   let foPrefillResol = {};    // "titular||servicio" -> valor del <select> (prefill al editar)
 
@@ -6680,54 +6720,108 @@
   function renderAdminFinales() {
     const el = document.getElementById("admin-finales-list");
     const recs = adminFinalesCache || [];
-    if (!recs.length) { el.innerHTML = `<div class="hist-empty">No hay eventos cargados.</div>`; return; }
     const hoyInt = dmyToInt(fechaDMY(new Date()));
-    // Cuántas fechas tiene cada serie (para el chip y el "Eliminar serie").
-    const serieCount = {};
-    recs.forEach(r => { if (r.serieId) serieCount[r.serieId] = (serieCount[r.serieId] || 0) + 1; });
 
-    // Agrupa por TIPO de trabajo + DIRECCIÓN: misma dirección y mismo tipo van
-    // juntas; misma dirección pero distinto tipo, separadas.
+    // Barra de filtro: Agendadas (hoy/futuro) · Realizadas (pasadas) · Todas.
+    const chip = (v, label) =>
+      `<button class="btn-mini ${finalesFiltro === v ? "" : "btn-cambiar"}" style="margin:0;${finalesFiltro === v ? "background:#0a7d5a;color:#fff;border:none;" : ""}" onclick="setFinalesFiltro('${v}')">${label}</button>`;
+    const barra = `<div class="filtro-bar" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+        ${chip("agendadas", "📅 Agendadas")}${chip("realizadas", "✅ Realizadas")}${chip("todas", "Todas")}
+      </div>`;
+
+    if (!recs.length) { el.innerHTML = barra + `<div class="hist-empty">No hay eventos cargados.</div>`; return; }
+
+    // Agrupa: por SERIE (serieId) si la tiene; si no, por tipo+dirección+horario+
+    // empleados, así las cargas "día por día" idénticas también se juntan en una.
     const grupos = {};
     recs.forEach(r => {
       const tipo = r.tipo || "Final de obra";
-      const k = tipo + "||" + normalizarDir(r.direccion);
-      if (!grupos[k]) grupos[k] = { tipo, dir: r.direccion, items: [] };
+      const k = r.serieId
+        ? "S::" + r.serieId
+        : ["M", tipo, normalizarDir(r.direccion), hora24(r.inicio), hora24(r.fin),
+           (r.empleados || []).slice().sort().join("|")].join("::");
+      if (!grupos[k]) grupos[k] = { tipo, dir: r.direccion, serieId: r.serieId || null, items: [] };
       grupos[k].items.push(r);
     });
-    // Orden de los grupos: por tipo y luego por dirección.
-    const keys = Object.keys(grupos).sort((a, b) => {
-      const ga = grupos[a], gb = grupos[b];
-      return eventoTipoInfo(ga.tipo).label.localeCompare(eventoTipoInfo(gb.tipo).label)
-          || ga.dir.localeCompare(gb.dir);
+
+    // Cada grupo: ¿agendado (alguna fecha hoy/futuro) o realizado (todas pasadas)?
+    // + su fecha "ancla" para ordenar.
+    const lista = Object.keys(grupos).map(k => {
+      const g = grupos[k];
+      const ints = g.items.map(r => dmyToInt(r.fecha));
+      const futuras = ints.filter(n => n >= hoyInt);
+      const agendado = futuras.length > 0;
+      const ancla = agendado ? Math.min.apply(null, futuras) : Math.max.apply(null, ints);
+      return { k, g, agendado, ancla };
     });
 
-    el.innerHTML = keys.map(k => {
-      const g = grupos[k];
-      const info = eventoTipoInfo(g.tipo);
-      const items = g.items.slice().sort((a, b) => dmyToInt(a.fecha) - dmyToInt(b.fecha)); // cronológico
-      const filas = items.map(r => {
-        const pasado = dmyToInt(r.fecha) < hoyInt;
-        const serie = r.serieId
-          ? `<span class="badge" style="background:#e0e7ff;color:#3730a3;margin-left:6px;">🔁 serie (${serieCount[r.serieId]})</span>` : "";
-        return `
+    const filtrada = lista.filter(x =>
+      finalesFiltro === "todas" ? true : finalesFiltro === "agendadas" ? x.agendado : !x.agendado);
+
+    // Orden: agendadas por fecha más próxima primero; realizadas por más reciente.
+    filtrada.sort((a, b) => {
+      if (a.agendado !== b.agendado) return a.agendado ? -1 : 1;
+      return a.agendado ? a.ancla - b.ancla : b.ancla - a.ancla;
+    });
+
+    if (!filtrada.length) {
+      const txt = finalesFiltro === "agendadas" ? "No hay eventos agendados." : "No hay eventos realizados.";
+      el.innerHTML = barra + `<div class="hist-empty">${txt}</div>`;
+      return;
+    }
+
+    // Fila de UNA fecha concreta (para editar/eliminar c/u).
+    const filaFecha = (r) => {
+      const pasado = dmyToInt(r.fecha) < hoyInt;
+      return `
         <div class="hist-row"${pasado ? ' style="opacity:.55;"' : ""}>
-          <div>
-            <div class="hr-serv">📅 ${fechaConDia(r.fecha)} · ${hora24(r.inicio)}–${hora24(r.fin)}${pasado ? " · (pasado)" : ""}${serie}</div>
-            <div class="hr-hora">👥 ${r.empleados.join(", ")}</div>
+          <div style="min-width:0;">
+            <div class="hr-serv">📅 ${fechaConDia(r.fecha)} · ${hora24(r.inicio)}–${hora24(r.fin)}${pasado ? " · (pasado)" : ""}</div>
+            <div class="hr-hora">👥 ${(r.empleados || []).join(", ")}</div>
             ${r.nota ? `<div class="hr-hora">📝 ${r.nota}</div>` : ""}
           </div>
           <div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;">
             <button class="btn-mini btn-cambiar" style="margin:0;" onclick="editarFinalObra('${r.id}')">✏️ Editar</button>
             <button class="btn-mini btn-anular" onclick="eliminarFinalObra('${r.id}')">Eliminar</button>
-            ${r.serieId ? `<button class="btn-mini btn-anular" onclick="eliminarSerieFinal('${r.serieId}', ${serieCount[r.serieId]})">🗑 Serie</button>` : ""}
           </div>
         </div>`;
-      }).join("");
+    };
+
+    el.innerHTML = barra + filtrada.map(({ k, g, agendado }) => {
+      const info = eventoTipoInfo(g.tipo);
+      const items = g.items.slice().sort((a, b) => dmyToInt(a.fecha) - dmyToInt(b.fecha));
+
+      // Evento de una sola fecha: tarjeta directa.
+      if (items.length === 1) {
+        return `
+        <div class="hist-day" style="margin-bottom:14px;">
+          <div class="hist-day-label">${info.icon} ${info.label} · 📍 ${g.dir}</div>
+          ${filaFecha(items[0])}
+        </div>`;
+      }
+
+      // Grupo con varias fechas (serie o repetido): RESUMEN + detalle desplegable.
+      const res = resumenGrupoFinal(items);
+      const kEsc = k.replace(/'/g, "\\'");
+      const abierto = finalesSeriesAbiertas.has(k);
+      const estadoBadge = agendado
+        ? `<span class="badge" style="background:#ffedd5;color:#c2410c;">📅 Agendada</span>`
+        : `<span class="badge" style="background:#dcfce7;color:#166534;">✅ Realizada</span>`;
       return `
       <div class="hist-day" style="margin-bottom:14px;">
-        <div class="hist-day-label">${info.icon} ${info.label} · 📍 ${g.dir} · ${items.length} fecha${items.length === 1 ? "" : "s"}</div>
-        ${filas}
+        <div class="hist-day-label">${info.icon} ${info.label} · 📍 ${g.dir}</div>
+        <div class="hist-row" style="padding-left:14px;border-left:3px solid #c7d2fe;">
+          <div style="min-width:0;">
+            <div class="hr-serv">🔁 ${res.dias || "varios días"} · ${res.horario} ${estadoBadge}</div>
+            <div class="hr-hora">📆 Del ${fechaConDia(res.desde)} al ${fechaConDia(res.hasta)} · ${res.count} fecha${res.count === 1 ? "" : "s"}</div>
+            <div class="hr-hora">👥 ${res.empleados.join(", ")}</div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;">
+            <button class="btn-mini btn-cambiar" style="margin:0;" onclick="toggleSerieFinal('${kEsc}')">${abierto ? "▲ Ocultar" : "▼ Ver fechas"}</button>
+            ${g.serieId ? `<button class="btn-mini btn-anular" onclick="eliminarSerieFinal('${g.serieId}', ${res.count})">🗑 Serie</button>` : ""}
+          </div>
+        </div>
+        ${abierto ? items.map(filaFecha).join("") : ""}
       </div>`;
     }).join("");
   }
@@ -7060,9 +7154,15 @@
         ? ((nHecho + nSuper) ? ` · <span style="color:#16a34a;font-weight:700;">✅ ${nHecho + nSuper} hecha${(nHecho + nSuper) > 1 ? "s" : ""}</span>` : "")
         : (nHecho ? ` · <span style="color:#16a34a;font-weight:400;">🧹 ${nHecho}</span>` : "") +
           (nSuper ? ` · <span style="color:#4f46e5;font-weight:400;">✅ ${nSuper}</span>` : "");
+      // Fecha (día + número) y hora de la próxima limpieza agendada, bien visible.
+      const prox = pend.slice().sort((a, b) => dmyToInt(a.fecha) - dmyToInt(b.fecha))[0];
+      const horarioProx = prox ? (hora24(prox.desde) + (prox.hasta ? "–" + hora24(prox.hasta) : "")) : "";
+      const agendaLinea = prox
+        ? `<div class="hr-hora" style="color:#c2410c;font-weight:700;">📅 ${fechaConDia(prox.fecha)}${horarioProx ? " · 🕒 " + horarioProx : ""}${pend.length > 1 ? ` <span style="font-weight:400;color:var(--gray);">(+${pend.length - 1} más)</span>` : ""}</div>`
+        : "";
       return `
         <div class="hist-row" style="cursor:pointer;" onclick="abrirDepto(${ei}, '${esc(d.depto)}')">
-          <div><div class="hr-serv">🏠 Depto ${d.depto} · ${estado}${resumen}</div></div>
+          <div style="min-width:0;"><div class="hr-serv">🏠 Depto ${d.depto} · ${estado}${resumen}</div>${agendaLinea}</div>
           <span style="color:var(--gray);font-size:18px;flex-shrink:0;">›</span>
         </div>`;
     };
