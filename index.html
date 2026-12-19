@@ -1105,7 +1105,23 @@
   <!-- FALTAS / AUSENCIAS: detección, motivo del empleado, clasificación -->
   <div id="admin-step-ausencias" style="display:none;">
     <button class="btn btn-cambiar" onclick="adminBackEmpleados()">↩ Volver</button>
-    <div class="section-title" style="margin-top:16px;">Faltas / Ausencias</div>
+    <div class="section-title" style="margin-top:16px;">➕ Cargar una falta a mano</div>
+    <div style="font-size:12px;color:var(--gray);margin-bottom:8px;">Cargá vos una falta cuando haga falta (queda registrada ya clasificada). Elegí si es justificada o injustificada.</div>
+    <label for="aus-man-emp">Empleado</label>
+    <select id="aus-man-emp"></select>
+    <label for="aus-man-fecha">Día de la falta</label>
+    <input type="date" id="aus-man-fecha">
+    <label for="aus-man-serv">Servicio (opcional)</label>
+    <input type="text" id="aus-man-serv" placeholder="Ej: Acorus — dejalo vacío si no aplica">
+    <label for="aus-man-motivo">Motivo (opcional)</label>
+    <input type="text" id="aus-man-motivo" placeholder="Ej: avisó que no venía">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+      <button class="btn btn-primary" style="flex:1;min-width:150px;margin:0;background:#16a34a;" onclick="crearAusenciaManual('Justificada')">✅ Cargar justificada</button>
+      <button class="btn btn-primary" style="flex:1;min-width:150px;margin:0;background:#dc2626;" onclick="crearAusenciaManual('Injustificada')">⚠️ Cargar injustificada</button>
+    </div>
+    <div id="aus-man-msg" style="margin-top:6px;font-size:13px;"></div>
+
+    <div class="section-title" style="margin-top:22px;">Faltas / Ausencias</div>
     <button class="btn-refresh" onclick="loadAdminAusencias()">🔄 Actualizar</button>
     <div id="admin-ausencias"></div>
   </div>
@@ -5071,6 +5087,31 @@
   function openAdminAusencias() {
     resetFiltro("aus");
     adminShowStep("ausencias");
+    // Llena el selector de empleados del alta manual + limpia el form.
+    const sel = document.getElementById("aus-man-emp");
+    if (sel) sel.innerHTML = Object.keys(SERVICIOS).sort((a, b) => a.localeCompare(b))
+      .map(e => `<option value="${e}">${e}</option>`).join("");
+    ["aus-man-fecha", "aus-man-serv", "aus-man-motivo"].forEach(id => { const el = document.getElementById(id); if (el) el.value = ""; });
+    const msg = document.getElementById("aus-man-msg"); if (msg) msg.textContent = "";
+    loadAdminAusencias();
+  }
+
+  async function crearAusenciaManual(clasificacion) {
+    const msg = document.getElementById("aus-man-msg");
+    const empleado = document.getElementById("aus-man-emp").value;
+    const fechaIso = document.getElementById("aus-man-fecha").value;
+    const servicio = document.getElementById("aus-man-serv").value.trim();
+    const motivo = document.getElementById("aus-man-motivo").value.trim();
+    if (!empleado) { msg.className = "error"; msg.textContent = "❌ Elegí un empleado."; return; }
+    if (!fechaIso) { msg.className = "error"; msg.textContent = "❌ Elegí el día de la falta."; return; }
+    msg.className = ""; msg.textContent = "⏳ Cargando...";
+    const j = await fetchJson({ action: "crearAusenciaManual", admin: currentUser, hash: currentHash,
+      empleado, fecha: isoToDMY(fechaIso), clasificacion, servicio, motivo });
+    if (j.status !== "ok") { msg.className = "error"; msg.textContent = "❌ " + (j.message || "No se pudo cargar."); return; }
+    msg.className = "success";
+    msg.textContent = `✅ Falta ${clasificacion.toLowerCase()} cargada para ${empleado}.`;
+    document.getElementById("aus-man-serv").value = "";
+    document.getElementById("aus-man-motivo").value = "";
     loadAdminAusencias();
   }
 

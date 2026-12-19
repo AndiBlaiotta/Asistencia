@@ -2305,6 +2305,25 @@ Deno.serve(async (req) => {
       return jsonOut({ status: "ok" });
     }
 
+    // ---- AUSENCIAS: cargar una a mano (admin), ya clasificada ----
+    if (p.action === "crearAusenciaManual" && p.empleado && p.fecha && p.clasificacion) {
+      if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
+      if (EMPLEADOS.indexOf(p.empleado) === -1) return jsonOut({ status: "error", message: "Empleado inválido" });
+      if (["Justificada", "Injustificada"].indexOf(p.clasificacion) === -1) return jsonOut({ status: "error", message: "Elegí justificada o injustificada" });
+      if (isNaN(fechaAInt(p.fecha))) return jsonOut({ status: "error", message: "Fecha inválida" });
+      const servicio = (p.servicio || "").toString().trim();
+      const motivo = (p.motivo || "").toString().trim();
+      const dup = await supaSelect("ausencias",
+        `empleado=eq.${eq(p.empleado)}&fecha=eq.${eq(p.fecha)}&servicio=eq.${eq(servicio)}&select=id&limit=1`);
+      if (dup.length) return jsonOut({ status: "error", message: "Ya hay una falta cargada para ese empleado, día y servicio" });
+      const now = fechaHoraHoy();
+      await supaInsert("ausencias", {
+        app_id: uuid8(), empleado: p.empleado, fecha: p.fecha, servicio, motivo,
+        clasificacion: p.clasificacion, detectada: now + " (manual)", clasificada: now,
+      });
+      return jsonOut({ status: "ok" });
+    }
+
     // ---- TIEMPO EXTRA: admin listar ----
     if (p.action === "adminTiempoExtra") {
       if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
