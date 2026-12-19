@@ -481,8 +481,10 @@
     .modal-box.modal-scroll { max-height: 88vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
     /* Selector de hora propio (hh:mm) en 24h, para no depender del picker nativo
        del sistema (que muestra AM/PM según el idioma del equipo). */
-    .hora-sel { display: flex; align-items: center; gap: 6px; }
-    .hora-sel select { text-align: center; padding: 13px 8px; }
+    .hora-sel { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    /* flex:1 + min-width:0 para que los dos selects se encojan parejo en pantallas
+       angostas (iOS no los achica tan bien como Chrome y se iban de la fila). */
+    .hora-sel select { flex: 1 1 0; min-width: 0; width: auto; text-align: center; padding: 13px 6px; }
     .hora-sel span { font-weight: 700; color: var(--gray); }
 
     /* ---- SCREENS ---- */
