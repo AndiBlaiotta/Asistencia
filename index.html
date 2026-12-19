@@ -4570,6 +4570,16 @@
     return dia ? (dia + " " + f) : (f || "");
   }
 
+  // Un timestamp "dd/mm/aaaa HH:mm" (ej. el campo `creado` de una solicitud) formateado
+  // como "Viernes 19/12/2026 · 🕒 13:45". Si no viene hora, solo la fecha con su día.
+  function fechaHoraConDia(ts) {
+    const parts = (ts || "").toString().trim().split(" ");
+    const f = parts[0] || "";
+    if (!f) return "";
+    const h = parts[1] ? hora24(parts[1]) : "";
+    return fechaConDia(f) + (h ? " · 🕒 " + h : "");
+  }
+
   function renderAdminTardanzas(records) {
     const el = document.getElementById("admin-tardanzas");
     if (!records.length) {
@@ -7014,6 +7024,7 @@
             <div class="hr-hora" style="color:#c2410c;font-weight:700;">📅 ${fechaConDia(s.fecha)} · 🕒 ${horario}</div>
             <div class="hr-hora">🧹 ${s.tareas.join(", ")}</div>
             ${s.nota ? `<div class="hr-hora">📝 ${s.nota}</div>` : ""}
+            ${s.creado ? `<div class="hr-hora" style="color:var(--gray);">📨 Solicitada el ${fechaHoraConDia(s.creado)}</div>` : ""}
           </div>
           <div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;">
             ${mostrarLimpio ? `<button class="btn-mini" style="background:#0a7d5a;color:#fff;border:none;margin:0;" onclick="marcarLimpiezaHecha('${s.id}')">🧹 Limpio</button>` : notaFutura}
@@ -7162,9 +7173,12 @@
       const agendaLinea = prox
         ? `<div class="hr-hora" style="color:#c2410c;font-weight:700;">📅 ${fechaConDia(prox.fecha)}${horarioProx ? " · 🕒 " + horarioProx : ""}${pend.length > 1 ? ` <span style="font-weight:400;color:var(--gray);">(+${pend.length - 1} más)</span>` : ""}</div>`
         : "";
+      // Cuándo se solicitó esa limpieza (día + número + hora del pedido).
+      const solicitadaLinea = (prox && prox.creado)
+        ? `<div class="hr-hora" style="color:var(--gray);">📨 Solicitada el ${fechaHoraConDia(prox.creado)}</div>` : "";
       return `
         <div class="hist-row" style="cursor:pointer;" onclick="abrirDepto(${ei}, '${esc(d.depto)}')">
-          <div style="min-width:0;"><div class="hr-serv">🏠 Depto ${d.depto} · ${estado}${resumen}</div>${agendaLinea}</div>
+          <div style="min-width:0;"><div class="hr-serv">🏠 Depto ${d.depto} · ${estado}${resumen}</div>${agendaLinea}${solicitadaLinea}</div>
           <span style="color:var(--gray);font-size:18px;flex-shrink:0;">›</span>
         </div>`;
     };
