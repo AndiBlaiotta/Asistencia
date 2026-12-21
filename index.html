@@ -8071,6 +8071,14 @@
     const esc = s => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const estLabel = { disponible: "Disponible", pedido: "Pedido", comprado: "Comprado", retirado: "Retirado" };
 
+    // Datos del servicio para el encabezado del PDF (dirección, días/horarios, quién lo hace).
+    const info = infoServicioMat(serv);
+    const infoLineas = [];
+    if (info.dir)              infoLineas.push(`<div><b>Dirección:</b> ${esc(info.dir)}</div>`);
+    if (info.horario)          infoLineas.push(`<div><b>Días y horarios:</b> ${esc(info.horario)}</div>`);
+    if (info.empleados.length) infoLineas.push(`<div><b>Quién lo hace:</b> ${esc(info.empleados.join(", "))}</div>`);
+    const infoPdf = infoLineas.length ? `<div class="info">${infoLineas.join("")}</div>` : "";
+
     let nPend = 0;
     const filas = productos.map(pr => {
       const est = estLabel[pr.estado] || pr.estado || "—";
@@ -8098,6 +8106,7 @@
   .top .f{ font-size:14px; color:#475569; }
   h1{ font-size:21px; color:var(--azuld); margin:14px 0 2px; }
   .sub{ font-size:14px; color:#475569; margin-bottom:12px; }
+  .info{ font-size:13.5px; color:#334155; line-height:1.55; margin:8px 0 12px; padding:10px 14px; background:#f1f8fb; border-left:4px solid var(--azul); border-radius:6px; }
   table.t{ width:100%; border-collapse:collapse; font-size:13.5px; }
   table.t th,table.t td{ border:1px solid var(--linea); padding:6px 10px; text-align:left; }
   table.t .th th{ background:#eef4f8; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
@@ -8115,6 +8124,7 @@
       <div class="f">Fecha: <b>${fechaHoy}</b></div>
     </div>
     <h1>Materiales · ${esc(serv)}</h1>
+    ${infoPdf}
     <div class="sub">${productos.length} producto${productos.length === 1 ? "" : "s"} · ${nPend} con pedido/compra en curso</div>
     <table class="t">
       <tr class="th"><th>Producto</th><th class="c">Estado</th><th class="c">Cant.</th><th class="c">Fecha</th></tr>
@@ -8194,8 +8204,15 @@
       let sub = 0; items.forEach(r => sub += parseInt(r.cantidad, 10) || 0);
       const filas = items.map(r =>
         `<tr><td>${esc(r.producto)}</td><td class="c">${parseInt(r.cantidad, 10) || 0}</td><td class="c">${esc(r.fecha)}</td></tr>`).join("");
+      const info = infoServicioMat(serv);
+      const infoBits = [];
+      if (info.dir)              infoBits.push("📍 " + esc(info.dir));
+      if (info.horario)          infoBits.push("🕒 " + esc(info.horario));
+      if (info.empleados.length) infoBits.push("👥 " + esc(info.empleados.join(", ")));
+      const infoServ = infoBits.length ? `<div class="serv-info">${infoBits.join(" · ")}</div>` : "";
       return `<div class="serv">
           <div class="serv-h">${esc(serv)} · <span>${sub} ${sub === 1 ? "unidad" : "unidades"}</span></div>
+          ${infoServ}
           <table class="t"><tr class="th"><th>Producto</th><th>Cant.</th><th>Pedido el</th></tr>${filas}</table>
         </div>`;
     }).join("");
@@ -8230,6 +8247,7 @@
   .serv{ margin-bottom:14px; break-inside:avoid; }
   .serv-h{ background:#e0f2fb; color:var(--azuld); font-weight:700; padding:6px 11px; border-radius:6px 6px 0 0; font-size:14px; }
   .serv-h span{ font-weight:600; color:#1a2730; }
+  .serv-info{ font-size:12px; color:#475569; padding:5px 11px 7px; line-height:1.5; }
   @media print{ .barra{ display:none; } html,body{ background:#fff; } .hoja{ margin:0; box-shadow:none; max-width:none; } @page{ size:A4; margin:12mm; } }
 </style></head><body>
   <div class="barra">
