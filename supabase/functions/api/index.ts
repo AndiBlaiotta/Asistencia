@@ -2026,6 +2026,18 @@ Deno.serve(async (req) => {
       if (!edificioConDepto(p.edificio, p.depto)) return jsonOut({ status: "error", message: "Edificio o depto inválido" });
       if (esCli && !edificiosDeCliente(p.admin).some((e) => e.nombre === p.edificio)) return jsonOut({ status: "error", message: "No autorizado" });
       if (isNaN(fechaAInt(p.fecha))) return jsonOut({ status: "error", message: "Fecha inválida" });
+      // Corte: solo se agenda hasta las 19:00 del día anterior. Antes de las 19 → mínimo
+      // mañana; a partir de las 19 → mínimo pasado mañana.
+      {
+        const n = nowParts();
+        const base = new Date(Number(n.y), Number(n.mo) - 1, Number(n.d));
+        base.setDate(base.getDate() + (Number(n.h) < 19 ? 1 : 2));
+        const minInt = base.getFullYear() * 10000 + (base.getMonth() + 1) * 100 + base.getDate();
+        if (fechaAInt(p.fecha) < minInt) {
+          return jsonOut({ status: "error",
+            message: `Solo se puede agendar hasta las 19:00 del día anterior. La fecha más cercana disponible es el ${fmtDMY(base)}.` });
+        }
+      }
       const desde = (p.desde || "").toString().trim();
       const hasta = (p.hasta || "").toString().trim();
       const reHora = /^\d{1,2}:\d{2}$/;

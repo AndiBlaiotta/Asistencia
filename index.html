@@ -1322,6 +1322,7 @@
     <div id="msol-items"></div>
     <label for="msol-fecha" style="margin-top:8px;">Día</label>
     <input type="date" id="msol-fecha">
+    <div id="msol-fecha-nota" style="font-size:11px;color:var(--gray);margin-top:3px;"></div>
 
     <div class="fo-row">
       <div>
@@ -7499,6 +7500,15 @@
   // si no, arranca en el día de hoy.
   // Abre el modal de solicitud para un depto, con la checklist y el día de hoy.
   let solModal = null; // { ei, depto }
+  // Regla de corte: solo se agenda hasta las 19:00 del día anterior. Antes de las
+  // 19 el día más temprano es mañana; a partir de las 19, pasado mañana.
+  function minFechaSolicitud() {
+    const now = new Date();
+    const base = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    base.setDate(base.getDate() + (now.getHours() < 19 ? 1 : 2));
+    return base;
+  }
+
   function openSolicitudModal(ei, depto) {
     solModal = { ei, depto };
     const edificio = clienteData.edificios[ei].nombre;
@@ -7514,7 +7524,12 @@
                onchange="this.closest('.fo-chip').classList.toggle('on', this.checked)">
         <span><b>${it.clave}</b><br><span style="font-weight:400;color:var(--gray);font-size:12px;">${it.detalle}</span></span>
       </label>`).join("");
-    document.getElementById("msol-fecha").value = isoFromDMY(fechaDMY(new Date()));
+    const minD = minFechaSolicitud();
+    const minIso = isoFromDMY(fechaDMY(minD));
+    const fe = document.getElementById("msol-fecha");
+    fe.min = minIso; fe.value = minIso;
+    document.getElementById("msol-fecha-nota").textContent =
+      `Se agenda hasta las 19:00 del día anterior. Lo más temprano: ${fechaConDia(fechaDMY(minD))}.`;
     llenarHoraSelect("msol-desde-h", "msol-desde-m");
     llenarHoraSelect("msol-hasta-h", "msol-hasta-m");
     document.getElementById("msol-nota").value  = "";
@@ -7548,6 +7563,13 @@
     const nota  = document.getElementById("msol-nota").value.trim();
     if (!tareas.length) { msg.className = "error"; msg.textContent = "Elegí al menos una tarea."; return; }
     if (!fecha)         { msg.className = "error"; msg.textContent = "Elegí el día."; return; }
+    const minD = minFechaSolicitud();
+    const minInt = minD.getFullYear() * 10000 + (minD.getMonth() + 1) * 100 + minD.getDate();
+    if (dmyToInt(fecha) < minInt) {
+      msg.className = "error";
+      msg.textContent = `Ese día ya no se puede agendar (el corte es 19:00 del día anterior). Lo más temprano: ${fechaConDia(fechaDMY(minD))}.`;
+      return;
+    }
     if (!desde)         { msg.className = "error"; msg.textContent = "Poné el horario (desde)."; return; }
     msg.className = "success"; msg.textContent = "Enviando...";
     try {
