@@ -1931,6 +1931,118 @@ Deno.serve(async (req) => {
       return jsonOut({ status: "ok", records });
     }
 
+    // ---- AGENDA: TODO lo de un rango (servicios, coberturas, finales, suplencias,
+    //      deptos, licencias, faltas) por empleado, para el calendario del admin ----
+    if (p.action === "agenda" && p.desde) {
+      if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
+      const startDate = fechaADate(p.desde);
+      if (!startDate) return jsonOut({ status: "error", message: "Fecha inválida" });
+      const dias = Math.min(Math.max(parseInt((p.dias || "7").toString(), 10) || 7, 1), 31);
+      const ymdInt = (d: Date) => d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+
+      const vacs = await vacacionesVals_();
+      const cobs = await coberturasVals_();
+      const sols = await solicitudesVals_();
+      const finales = await supaSelect("finales_obra", "select=fecha,inicio,fin,direccion,empleados,tipo");
+      const auslist = await supaSelect("ausencias", "select=empleado,fecha,servicio,clasificacion");
+
+      // Licencias por empleado (Aceptada/Pendiente)
+      const licByEmp: Record<string, { d: number; h: number; tipo: string; estado: string }[]> = {};
+      vacs.forEach((r) => {
+        const est = (r[5] || "").toString();
+        if (est !== "Aceptada" && est !== "Pendiente") return;
+        const emp = (r[1] || "").toString();
+        (licByEmp[emp] = licByEmp[emp] || []).push({ d: fechaAInt(r[2]), h: fechaAInt(r[3]), tipo: (r[8] || "Vacaciones").toString(), estado: est });
+      });
+      const enLicencia = (emp: string, fi: number) =>
+        (licByEmp[emp] || []).some((l) => !isNaN(l.d) && !isNaN(l.h) && fi >= l.d && fi <= l.h);
+
+      const cobList = cobs.map((r) => ({
+        servicio: (r[2] || "").toString(), titular: (r[3] || "").toString(), suplente: (r[4] || "").toString(),
+        d: fechaAInt(r[5]), h: fechaAInt(r[6]),
+      }));
+      const cubiertoTitular = (titular: string, servicio: string, fi: number) =>
+        cobList.some((c) => c.titular === titular && c.servicio === servicio && !isNaN(c.d) && !isNaN(c.h) && fi >= c.d && fi <= c.h);
+
+      const events: any[] = [];
+      const base = new Date(startDate); base.setHours(0, 0, 0, 0);
+      for (let i = 0; i < dias; i++) {
+        const d = new Date(base); d.setDate(d.getDate() + i);
+        const dow = d.getDay();
+        const fi = ymdInt(d);
+        const fstr = fmtDMY(d);
+
+        // Licencias (día completo)
+        Object.keys(licByEmp).forEach((emp) => {
+          (licByEmp[emp] || []).forEach((l) => {
+            if (!isNaN(l.d) && !isNaN(l.h) && fi >= l.d && fi <= l.h)
+              events.push({ empleado: emp, fecha: fstr, tipo: "licencia", titulo: l.tipo, estado: l.estado, allDay: true });
+          });
+        });
+
+        // Servicios regulares del titular (salvo licencia, pausado, antes del alta o cubierto)
+        Object.keys(HORARIOS).forEach((emp) => {
+          if (enLicencia(emp, fi)) return;
+          const servHor = HORARIOS[emp];
+          Object.keys(servHor).forEach((serv) => {
+            const rango = servHor[serv][dow];
+            if (!rango) return;
+            if (servicioPausado(emp, serv)) return;
+            const desdeServ = servicioDesdeInt(emp, serv);
+            if (!isNaN(desdeServ) && fi < desdeServ) return;
+            if (cubiertoTitular(emp, serv, fi)) return; // ese día lo hace el suplente
+            events.push({ empleado: emp, fecha: fstr, tipo: "servicio", titulo: serv, inicio: rango[0], fin: rango[1] });
+          });
+        });
+
+        // Coberturas: el suplente hace el servicio del titular con el horario del titular
+        cobList.forEach((c) => {
+          if (isNaN(c.d) || isNaN(c.h) || fi < c.d || fi > c.h) return;
+          const rango = (HORARIOS[c.titular] || {})[c.servicio] ? (HORARIOS[c.titular][c.servicio] as any)[dow] : null;
+          if (!rango) return;
+          events.push({ empleado: c.suplente, fecha: fstr, tipo: "cobertura",
+            titulo: c.servicio + " · cubre a " + c.titular, inicio: rango[0], fin: rango[1] });
+        });
+      }
+
+      const startI = ymdInt(base);
+      const endI = ymdInt(new Date(base.getFullYear(), base.getMonth(), base.getDate() + dias - 1));
+      const enRango = (f: string) => { const fi = fechaAInt(f); return !isNaN(fi) && fi >= startI && fi <= endI; };
+
+      // Finales + suplencias fuera de TRAPO
+      finales.forEach((r) => {
+        const fstr = (r.fecha || "").toString();
+        if (!enRango(fstr)) return;
+        const emps = (r.empleados || "").toString().split("|").map((s: string) => s.trim()).filter(Boolean);
+        const tipo = (r.tipo || "Final de obra").toString();
+        const kind = tipo.indexOf("Suplencia") === 0 ? "suplencia" : "final";
+        emps.forEach((emp: string) => events.push({
+          empleado: emp, fecha: fstr, tipo: kind,
+          titulo: kind === "suplencia" ? "Suplencia fuera de TRAPO" : "Final de obra",
+          inicio: (r.inicio || "").toString(), fin: (r.fin || "").toString(), dir: (r.direccion || "").toString(),
+        }));
+      });
+
+      // Deptos (fila agregada "🏢 Deptos")
+      sols.forEach((r) => {
+        if ((r[3] || "").toString() !== "Pendiente") return;
+        const fstr = (r[4] || "").toString();
+        if (!enRango(fstr)) return;
+        events.push({ empleado: "🏢 Deptos", fecha: fstr, tipo: "depto",
+          titulo: "Depto " + (r[2] || "") + " · " + (r[1] || ""), inicio: (r[5] || "").toString(), fin: (r[6] || "").toString() });
+      });
+
+      // Faltas
+      auslist.forEach((r) => {
+        const fstr = (r.fecha || "").toString();
+        if (!enRango(fstr)) return;
+        events.push({ empleado: (r.empleado || "").toString(), fecha: fstr, tipo: "falta",
+          titulo: (r.servicio || "") + (r.clasificacion ? " · " + r.clasificacion : ""), allDay: true });
+      });
+
+      return jsonOut({ status: "ok", desde: p.desde, dias, events });
+    }
+
     // ---- ADMIN: editar final ----
     if (p.action === "adminEditarFinalObra" && p.id && p.fecha && p.direccion && p.empleados) {
       if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });

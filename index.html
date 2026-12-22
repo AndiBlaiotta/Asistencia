@@ -151,6 +151,32 @@
     @media (max-width: 480px) {
       .fo-row { flex-direction: column; gap: 0; }
     }
+
+    /* ---- AGENDA / CALENDARIO (grilla semanal empleados × días) ---- */
+    .ag-nav { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 10px; }
+    .ag-leyenda { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11px; color: var(--gray); margin-bottom: 10px; }
+    .ag-leyenda span { display: inline-flex; align-items: center; gap: 4px; }
+    .ag-leyenda i { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+    .ag-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--border); border-radius: 12px; }
+    table.ag { border-collapse: collapse; width: 100%; min-width: 640px; font-size: 12px; }
+    table.ag th, table.ag td { border: 1px solid var(--border); vertical-align: top; }
+    table.ag thead th { background: #0a7d5a; color: #fff; font-size: 11px; font-weight: 700; padding: 6px 4px; text-align: center; white-space: nowrap; position: sticky; top: 0; }
+    table.ag thead th.hoy { background: #0f5e82; }
+    table.ag th.ag-emp { background: #eef4f8; color: var(--black); text-align: left; padding: 6px 8px; min-width: 110px; position: sticky; left: 0; z-index: 1; }
+    table.ag td { padding: 4px; min-width: 78px; }
+    table.ag td.hoy { background: #f0fbff; }
+    .ag-ev { border-radius: 6px; padding: 3px 5px; margin-bottom: 3px; line-height: 1.25; border-left: 3px solid; }
+    .ag-ev b { font-weight: 700; }
+    .ag-ev .ag-h { font-size: 10px; opacity: .85; }
+    .ag-ev.servicio  { background: #e6f4fa; border-color: #1a8fbe; }
+    .ag-ev.cobertura { background: #dcfce7; border-color: #16a34a; }
+    .ag-ev.final     { background: #ffedd5; border-color: #ea580c; }
+    .ag-ev.suplencia { background: #ede9fe; border-color: #7c3aed; }
+    .ag-ev.depto     { background: #e2e8f0; border-color: #475569; }
+    .ag-ev.licencia  { background: #fef9c3; border-color: #ca8a04; }
+    .ag-ev.falta     { background: #fee2e2; border-color: #dc2626; }
+    .ag-ev.choque { outline: 2px solid #dc2626; outline-offset: -1px; }
+    .ag-choque-tag { color: #dc2626; font-weight: 800; font-size: 10px; }
     #fo-empleados {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
@@ -851,6 +877,9 @@
 
   <!-- PASO 1: resumen diario de todos + lista de empleados -->
   <div id="admin-step-empleados">
+    <!-- Agenda / Calendario general (directo, arriba de todo) -->
+    <button class="btn btn-primary admin-main-btn" onclick="openAdminAgenda()" style="margin-bottom:8px;">📅 Agenda / Calendario</button>
+
     <!-- Grupo: Fichadas -->
     <button class="btn btn-primary admin-group-btn" onclick="toggleAdminGroup('grp-fichadas', this)" style="margin-bottom:8px;">
       <span>📋 Fichadas</span><span class="grp-caret">▸</span>
@@ -1129,6 +1158,22 @@
     <div class="section-title" style="margin-top:22px;">Faltas / Ausencias</div>
     <button class="btn-refresh" onclick="loadAdminAusencias()">🔄 Actualizar</button>
     <div id="admin-ausencias"></div>
+  </div>
+
+  <!-- AGENDA / CALENDARIO: grilla semanal con TODO (servicios, licencias, faltas,
+       deptos, finales, suplencias) por empleado + superposiciones -->
+  <div id="admin-step-agenda" style="display:none;">
+    <button class="btn btn-cambiar" onclick="adminBackEmpleados()">↩ Volver</button>
+    <div class="section-title" style="margin-top:16px;">📅 Agenda / Calendario</div>
+    <div style="font-size:12px;color:var(--gray);margin-bottom:8px;">Todo lo de la semana por empleado: servicios, coberturas, finales, suplencias, deptos, licencias y faltas. Lo que se <b>superpone</b> en horario se marca en rojo.</div>
+    <div class="ag-nav">
+      <button class="btn-mini btn-cambiar" style="margin:0;" onclick="agendaSemana(-1)">‹ Semana</button>
+      <button class="btn-mini btn-cambiar" style="margin:0;" onclick="agendaHoy()">Hoy</button>
+      <button class="btn-mini btn-cambiar" style="margin:0;" onclick="agendaSemana(1)">Semana ›</button>
+      <span id="ag-rango" style="font-weight:700;color:var(--cyan-dark);font-size:13px;align-self:center;"></span>
+    </div>
+    <div id="ag-leyenda" class="ag-leyenda"></div>
+    <div id="ag-grid"></div>
   </div>
 
   <!-- TIEMPO EXTRA: aprobar/anular el tiempo extra detectado en las salidas -->
@@ -3744,6 +3789,7 @@
     document.getElementById("admin-step-cargarfichada").style.display = step === "cargarfichada" ? "block" : "none";
     document.getElementById("admin-step-horasasignadas").style.display = step === "horasasignadas" ? "block" : "none";
     document.getElementById("admin-step-finales").style.display = step === "finales" ? "block" : "none";
+    document.getElementById("admin-step-agenda").style.display = step === "agenda" ? "block" : "none";
     document.getElementById("admin-step-clientes").style.display = step === "clientes" ? "block" : "none";
     document.getElementById("admin-step-compras").style.display = step === "compras" ? "block" : "none";
     document.getElementById("admin-step-comprasserv").style.display = step === "comprasserv" ? "block" : "none";
@@ -6584,6 +6630,114 @@
       if (!seen[k]) { seen[k] = true; out.push(c); }
     }));
     return out;
+  }
+
+  // ---------- AGENDA / CALENDARIO (grilla semanal empleados × días) ----------
+  let agendaLunes = null;   // Date del lunes de la semana mostrada
+  let agendaCache = null;
+  const AG_TIPOS = [
+    { k: "servicio",  label: "Servicio",        c: "#1a8fbe" },
+    { k: "cobertura", label: "Cobertura",       c: "#16a34a" },
+    { k: "final",     label: "Final de obra",   c: "#ea580c" },
+    { k: "suplencia", label: "Suplencia f/TRAPO", c: "#7c3aed" },
+    { k: "depto",     label: "Deptos",          c: "#475569" },
+    { k: "licencia",  label: "Licencia",        c: "#ca8a04" },
+    { k: "falta",     label: "Falta",           c: "#dc2626" },
+  ];
+  function lunesDe(d) {
+    const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    const dow = x.getDay();                       // 0=Dom..6=Sáb
+    x.setDate(x.getDate() + (dow === 0 ? -6 : 1 - dow));
+    return x;
+  }
+  function openAdminAgenda() {
+    adminShowStep("agenda");
+    if (!agendaLunes) agendaLunes = lunesDe(new Date());
+    loadAgenda();
+  }
+  function agendaHoy() { agendaLunes = lunesDe(new Date()); loadAgenda(); }
+  function agendaSemana(delta) {
+    const x = new Date(agendaLunes); x.setDate(x.getDate() + delta * 7); agendaLunes = x; loadAgenda();
+  }
+  async function loadAgenda() {
+    const grid = document.getElementById("ag-grid");
+    grid.innerHTML = `<div class="hist-loading">⏳ Cargando agenda...</div>`;
+    const desde = fechaDMY(agendaLunes);
+    const hasta = new Date(agendaLunes); hasta.setDate(hasta.getDate() + 6);
+    document.getElementById("ag-rango").textContent = `${desde} al ${fechaDMY(hasta)}`;
+    document.getElementById("ag-leyenda").innerHTML =
+      AG_TIPOS.map(t => `<span><i style="background:${t.c}"></i>${t.label}</span>`).join("");
+    try {
+      const j = await fetchJson({ action: "agenda", admin: currentUser, hash: currentHash, desde, dias: 7 });
+      if (j.status !== "ok") throw new Error(j.message || "No se pudo cargar.");
+      agendaCache = j.events || [];
+      renderAgenda();
+    } catch (e) {
+      grid.innerHTML = `<div class="hist-empty" style="color:#ef4444;">❌ ${e.message}</div>`;
+    }
+  }
+  function hhmmMin(s) {
+    const m = /^(\d{1,2}):(\d{2})/.exec((s || "").toString());
+    return m ? (+m[1]) * 60 + (+m[2]) : NaN;
+  }
+  // Marca qué eventos de una celda (mismo empleado/día) se superponen en horario.
+  function agChoques(lista) {
+    const rangos = lista.map(e => {
+      if (e.allDay) return [0, 1440];
+      const a = hhmmMin(e.inicio), b = hhmmMin(e.fin);
+      if (isNaN(a)) return null;
+      return [a, isNaN(b) ? a + 1 : Math.max(b, a + 1)];
+    });
+    const choca = lista.map(() => false);
+    for (let i = 0; i < lista.length; i++)
+      for (let k = i + 1; k < lista.length; k++) {
+        const r1 = rangos[i], r2 = rangos[k];
+        if (r1 && r2 && r1[0] < r2[1] && r2[0] < r1[1]) { choca[i] = true; choca[k] = true; }
+      }
+    return choca;
+  }
+  function renderAgenda() {
+    const grid = document.getElementById("ag-grid");
+    const evs = agendaCache || [];
+    const dias = [];
+    for (let i = 0; i < 7; i++) { const d = new Date(agendaLunes); d.setDate(d.getDate() + i); dias.push({ date: d, dmy: fechaDMY(d) }); }
+    const hoyDmy = fechaDMY(new Date());
+
+    const byEmp = {};
+    evs.forEach(e => {
+      byEmp[e.empleado] = byEmp[e.empleado] || {};
+      (byEmp[e.empleado][e.fecha] = byEmp[e.empleado][e.fecha] || []).push(e);
+    });
+    let emps = Object.keys(byEmp).sort((a, b) => a.localeCompare(b));
+    const tieneDeptos = emps.indexOf("🏢 Deptos") !== -1;
+    emps = emps.filter(e => e !== "🏢 Deptos").concat(tieneDeptos ? ["🏢 Deptos"] : []);
+    if (!emps.length) { grid.innerHTML = `<div class="hist-empty">No hay nada agendado esta semana. 🎉</div>`; return; }
+
+    const thDias = dias.map(d => {
+      const dn = DIAS_SEMANA[d.date.getDay()].slice(0, 3);
+      const dd = String(d.date.getDate()).padStart(2, "0") + "/" + String(d.date.getMonth() + 1).padStart(2, "0");
+      return `<th class="${d.dmy === hoyDmy ? "hoy" : ""}">${dn}<br>${dd}</th>`;
+    }).join("");
+
+    const filas = emps.map(emp => {
+      const celdas = dias.map(d => {
+        const lista = (byEmp[emp] || {})[d.dmy] || [];
+        // ordenar por hora (allDay primero)
+        lista.sort((a, b) => (a.allDay ? -1 : hhmmMin(a.inicio) || 0) - (b.allDay ? -1 : hhmmMin(b.inicio) || 0));
+        const choca = agChoques(lista);
+        const hayChoque = choca.some(Boolean);
+        const inner = lista.map((e, idx) => {
+          const horas = e.allDay ? "" : `<div class="ag-h">${hora24(e.inicio) || ""}${e.fin ? "–" + hora24(e.fin) : ""}</div>`;
+          return `<div class="ag-ev ${e.tipo}${choca[idx] ? " choque" : ""}"><b>${e.titulo || e.tipo}</b>${horas}</div>`;
+        }).join("");
+        return `<td class="${d.dmy === hoyDmy ? "hoy" : ""}">${hayChoque ? '<div class="ag-choque-tag">⚠ superposición</div>' : ""}${inner}</td>`;
+      }).join("");
+      return `<tr><th class="ag-emp">${emp}</th>${celdas}</tr>`;
+    }).join("");
+
+    grid.innerHTML = `<div class="ag-scroll"><table class="ag">
+      <thead><tr><th class="ag-emp">Empleado</th>${thDias}</tr></thead>
+      <tbody>${filas}</tbody></table></div>`;
   }
 
   function openAdminFinales() {
