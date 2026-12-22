@@ -1943,21 +1943,22 @@ Deno.serve(async (req) => {
       const vacs = await vacacionesVals_();
       const cobs = await coberturasVals_();
       const sols = await solicitudesVals_();
-      const finales = await supaSelect("finales_obra", "select=fecha,inicio,fin,direccion,empleados,tipo");
-      const auslist = await supaSelect("ausencias", "select=empleado,fecha,servicio,clasificacion");
+      const finales = await supaSelect("finales_obra", "select=app_id,fecha,inicio,fin,direccion,empleados,tipo");
+      const auslist = await supaSelect("ausencias", "select=app_id,empleado,fecha,servicio,clasificacion");
 
       // Licencias por empleado (Aceptada/Pendiente)
-      const licByEmp: Record<string, { d: number; h: number; tipo: string; estado: string }[]> = {};
+      const licByEmp: Record<string, { id: string; d: number; h: number; tipo: string; estado: string }[]> = {};
       vacs.forEach((r) => {
         const est = (r[5] || "").toString();
         if (est !== "Aceptada" && est !== "Pendiente") return;
         const emp = (r[1] || "").toString();
-        (licByEmp[emp] = licByEmp[emp] || []).push({ d: fechaAInt(r[2]), h: fechaAInt(r[3]), tipo: (r[8] || "Vacaciones").toString(), estado: est });
+        (licByEmp[emp] = licByEmp[emp] || []).push({ id: (r[0] || "").toString(), d: fechaAInt(r[2]), h: fechaAInt(r[3]), tipo: (r[8] || "Vacaciones").toString(), estado: est });
       });
       const enLicencia = (emp: string, fi: number) =>
         (licByEmp[emp] || []).some((l) => !isNaN(l.d) && !isNaN(l.h) && fi >= l.d && fi <= l.h);
 
       const cobList = cobs.map((r) => ({
+        id: (r[0] || "").toString(),
         servicio: (r[2] || "").toString(), titular: (r[3] || "").toString(), suplente: (r[4] || "").toString(),
         d: fechaAInt(r[5]), h: fechaAInt(r[6]),
       }));
@@ -1976,7 +1977,7 @@ Deno.serve(async (req) => {
         Object.keys(licByEmp).forEach((emp) => {
           (licByEmp[emp] || []).forEach((l) => {
             if (!isNaN(l.d) && !isNaN(l.h) && fi >= l.d && fi <= l.h)
-              events.push({ empleado: emp, fecha: fstr, tipo: "licencia", titulo: l.tipo, estado: l.estado, allDay: true });
+              events.push({ id: l.id, empleado: emp, fecha: fstr, tipo: "licencia", titulo: l.tipo, estado: l.estado, allDay: true });
           });
         });
 
@@ -2000,8 +2001,8 @@ Deno.serve(async (req) => {
           if (isNaN(c.d) || isNaN(c.h) || fi < c.d || fi > c.h) return;
           const rango = (HORARIOS[c.titular] || {})[c.servicio] ? (HORARIOS[c.titular][c.servicio] as any)[dow] : null;
           if (!rango) return;
-          events.push({ empleado: c.suplente, fecha: fstr, tipo: "cobertura",
-            titulo: c.servicio + " · cubre a " + c.titular, inicio: rango[0], fin: rango[1] });
+          events.push({ id: c.id, empleado: c.suplente, fecha: fstr, tipo: "cobertura",
+            titulo: c.servicio + " · cubre a " + c.titular, titular: c.titular, inicio: rango[0], fin: rango[1] });
         });
       }
 
@@ -2017,7 +2018,7 @@ Deno.serve(async (req) => {
         const tipo = (r.tipo || "Final de obra").toString();
         const kind = tipo.indexOf("Suplencia") === 0 ? "suplencia" : "final";
         emps.forEach((emp: string) => events.push({
-          empleado: emp, fecha: fstr, tipo: kind,
+          id: (r.app_id || "").toString(), empleado: emp, fecha: fstr, tipo: kind,
           titulo: kind === "suplencia" ? "Suplencia fuera de TRAPO" : "Final de obra",
           inicio: (r.inicio || "").toString(), fin: (r.fin || "").toString(), dir: (r.direccion || "").toString(),
         }));
@@ -2028,15 +2029,16 @@ Deno.serve(async (req) => {
         if ((r[3] || "").toString() !== "Pendiente") return;
         const fstr = (r[4] || "").toString();
         if (!enRango(fstr)) return;
-        events.push({ empleado: "🏢 Deptos", fecha: fstr, tipo: "depto",
-          titulo: "Depto " + (r[2] || "") + " · " + (r[1] || ""), inicio: (r[5] || "").toString(), fin: (r[6] || "").toString() });
+        events.push({ id: (r[0] || "").toString(), empleado: "🏢 Deptos", fecha: fstr, tipo: "depto",
+          titulo: "Depto " + (r[2] || "") + " · " + (r[1] || ""), edificio: (r[1] || "").toString(),
+          inicio: (r[5] || "").toString(), fin: (r[6] || "").toString() });
       });
 
       // Faltas
       auslist.forEach((r) => {
         const fstr = (r.fecha || "").toString();
         if (!enRango(fstr)) return;
-        events.push({ empleado: (r.empleado || "").toString(), fecha: fstr, tipo: "falta",
+        events.push({ id: (r.app_id || "").toString(), empleado: (r.empleado || "").toString(), fecha: fstr, tipo: "falta",
           titulo: (r.servicio || "") + (r.clasificacion ? " · " + r.clasificacion : ""), allDay: true });
       });
 

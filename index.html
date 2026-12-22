@@ -1333,6 +1333,17 @@
   </div>
 </div>
 
+<!-- ==================== MODAL: DETALLE DE CELDA DE AGENDA ==================== -->
+<div id="modal-agenda" class="modal-overlay" style="display:none;">
+  <div class="modal-box modal-scroll">
+    <div class="modal-title" style="color:var(--cyan);">📅 <span id="mag-titulo"></span></div>
+    <div class="modal-sub" id="mag-sub"></div>
+    <div id="mag-choque"></div>
+    <div id="mag-lista"></div>
+    <button class="btn btn-cambiar" style="margin-top:10px;" onclick="cerrarAgendaModal()">Cerrar</button>
+  </div>
+</div>
+
 <!-- ==================== MODAL: MOTIVO DE AUSENCIA ==================== -->
 <div id="modal-ausencia" class="modal-overlay" style="display:none;">
   <div class="modal-box">
@@ -5144,7 +5155,7 @@
   // ---------- FALTAS / AUSENCIAS (admin) ----------
   let adminAusenciasCache = null;
 
-  function openAdminAusencias() {
+  async function openAdminAusencias(empPreset) {
     resetFiltro("aus");
     adminShowStep("ausencias");
     // Llena el selector de empleados del alta manual + limpia el form.
@@ -5153,7 +5164,8 @@
       .map(e => `<option value="${e}">${e}</option>`).join("");
     ["aus-man-fecha", "aus-man-serv", "aus-man-motivo"].forEach(id => { const el = document.getElementById(id); if (el) el.value = ""; });
     const msg = document.getElementById("aus-man-msg"); if (msg) msg.textContent = "";
-    loadAdminAusencias();
+    await loadAdminAusencias();
+    if (empPreset) { filtroState("aus").emp = empPreset; renderAdminAusencias(); }
   }
 
   async function crearAusenciaManual(clasificacion) {
@@ -6720,6 +6732,7 @@
     }).join("");
 
     const filas = emps.map(emp => {
+      const empEsc = emp.replace(/'/g, "\\'");
       const celdas = dias.map(d => {
         const lista = (byEmp[emp] || {})[d.dmy] || [];
         // ordenar por hora (allDay primero)
@@ -6730,7 +6743,8 @@
           const horas = e.allDay ? "" : `<div class="ag-h">${hora24(e.inicio) || ""}${e.fin ? "–" + hora24(e.fin) : ""}</div>`;
           return `<div class="ag-ev ${e.tipo}${choca[idx] ? " choque" : ""}"><b>${e.titulo || e.tipo}</b>${horas}</div>`;
         }).join("");
-        return `<td class="${d.dmy === hoyDmy ? "hoy" : ""}">${hayChoque ? '<div class="ag-choque-tag">⚠ superposición</div>' : ""}${inner}</td>`;
+        const click = lista.length ? ` style="cursor:pointer;" onclick="agendaAbrirCelda('${empEsc}','${d.dmy}')"` : "";
+        return `<td class="${d.dmy === hoyDmy ? "hoy" : ""}"${click}>${hayChoque ? '<div class="ag-choque-tag">⚠ superposición</div>' : ""}${inner}</td>`;
       }).join("");
       return `<tr><th class="ag-emp">${emp}</th>${celdas}</tr>`;
     }).join("");
@@ -6739,6 +6753,71 @@
       <thead><tr><th class="ag-emp">Empleado</th>${thDias}</tr></thead>
       <tbody>${filas}</tbody></table></div>`;
   }
+
+  // Detalle de una celda de la agenda (al tocar): lista qué tiene ese empleado ese
+  // día y, por cada cosa, un botón para ir a resolverla.
+  const AG_LABEL = {
+    servicio: "Servicio fijo", cobertura: "Cobertura (suplencia interna)",
+    final: "Final de obra", suplencia: "Suplencia fuera de TRAPO",
+    depto: "Limpieza de depto", licencia: "Licencia / vacaciones", falta: "Falta / ausencia",
+  };
+  function agendaAbrirCelda(emp, fecha) {
+    const lista = (agendaCache || []).filter(e => e.empleado === emp && e.fecha === fecha)
+      .slice().sort((a, b) => (a.allDay ? -1 : hhmmMin(a.inicio) || 0) - (b.allDay ? -1 : hhmmMin(b.inicio) || 0));
+    if (!lista.length) return;
+    const choca = agChoques(lista);
+    const hay = choca.some(Boolean);
+    document.getElementById("mag-titulo").textContent = emp;
+    document.getElementById("mag-sub").textContent = fechaConDia(fecha);
+    document.getElementById("mag-choque").innerHTML = hay
+      ? `<div style="background:#fee2e2;border:1.5px solid #fca5a5;color:#b91c1c;border-radius:10px;padding:9px 12px;font-size:12px;font-weight:700;margin:6px 0 10px;">⚠ Hay horarios superpuestos. Resolvé desde los botones de abajo.</div>`
+      : "";
+    const esc = s => (s || "").toString().replace(/'/g, "\\'");
+    document.getElementById("mag-lista").innerHTML = lista.map((e, i) => {
+      const horas = e.allDay ? "Día completo" : `${hora24(e.inicio) || "?"}${e.fin ? "–" + hora24(e.fin) : ""}`;
+      const extra = [];
+      if (e.dir) extra.push("📍 " + e.dir);
+      if (e.titular && e.tipo === "cobertura") extra.push("Titular: " + e.titular);
+      if (e.estado) extra.push(e.estado);
+      let accion;
+      if (e.tipo === "final" || e.tipo === "suplencia")
+        accion = `<button class="btn-mini btn-cambiar" style="margin:0;" onclick="agIrFinal('${esc(e.id)}')">✏️ Editar este evento</button>`;
+      else if (e.tipo === "licencia")
+        accion = `<button class="btn-mini btn-cambiar" style="margin:0;" onclick="agIrLicencia('${esc(e.empleado)}')">🏖️ Ver / gestionar licencia</button>`;
+      else if (e.tipo === "falta")
+        accion = `<button class="btn-mini btn-cambiar" style="margin:0;" onclick="agIrFalta('${esc(e.empleado)}')">🚫 Ver / editar falta</button>`;
+      else if (e.tipo === "cobertura")
+        accion = `<button class="btn-mini btn-cambiar" style="margin:0;" onclick="agIrCobertura('${esc(e.titular || "")}')">👥 Gestionar suplencias</button>`;
+      else if (e.tipo === "depto")
+        accion = `<button class="btn-mini btn-cambiar" style="margin:0;" onclick="agIrDeptos()">🏢 Ir a deptos</button>`;
+      else
+        accion = `<div style="font-size:11px;color:var(--gray);">Horario fijo del servicio (se podrá editar desde la app en la próxima etapa).</div>`;
+      return `<div class="ag-ev ${e.tipo}${choca[i] ? " choque" : ""}" style="cursor:default;margin-bottom:8px;padding:10px 12px;">
+          <div style="font-size:10px;text-transform:uppercase;letter-spacing:.04em;font-weight:800;opacity:.75;">${AG_LABEL[e.tipo] || e.tipo}${choca[i] ? ' · <span class="ag-choque-tag">⚠ superpuesto</span>' : ""}</div>
+          <div style="font-weight:700;margin:2px 0;">${e.titulo || e.tipo}</div>
+          <div style="font-size:12px;color:#334155;">🕒 ${horas}${extra.length ? " · " + extra.join(" · ") : ""}</div>
+          <div style="margin-top:8px;">${accion}</div>
+        </div>`;
+    }).join("");
+    document.getElementById("modal-agenda").style.display = "flex";
+  }
+  function cerrarAgendaModal() { document.getElementById("modal-agenda").style.display = "none"; }
+
+  async function agIrFinal(id) {
+    cerrarAgendaModal();
+    adminShowStep("finales"); cancelarEdicionFinal();
+    await loadAdminFinales();
+    editarFinalObra(id);
+    const el = document.getElementById("admin-step-finales"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  function agIrLicencia(emp) {
+    cerrarAgendaModal(); licEmpleado = emp; licEstado = "all"; licSituacion = "all"; openAdminVacaciones();
+  }
+  async function agIrFalta(emp) { cerrarAgendaModal(); await openAdminAusencias(emp); }
+  function agIrCobertura(titular) {
+    cerrarAgendaModal(); licEmpleado = titular || "all"; licEstado = "Aceptada"; licSituacion = "all"; openAdminVacaciones();
+  }
+  function agIrDeptos() { cerrarAgendaModal(); openAdminClientes(); }
 
   function openAdminFinales() {
     adminShowStep("finales");
