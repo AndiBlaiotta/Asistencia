@@ -234,3 +234,18 @@ create table if not exists public.cambios_turno (
 );
 alter table public.cambios_turno enable row level security;
 grant all on table public.cambios_turno to service_role;
+
+-- Overrides de horarios de servicios, editados desde la app (Fase 3, 2026-12-23).
+-- `clave` = "empleado||servicio" (único). `dias` = JSON {dow:[inicio,fin]} (dow 0=Dom..6=Sáb).
+-- El backend hace base (HORARIOS_BASE) + estos overrides en refreshHorarios().
+create table if not exists public.horarios_override (
+  id bigint generated always as identity primary key,
+  clave       text unique not null,
+  empleado    text,
+  servicio    text,
+  dias        text,
+  actualizado text,
+  creado_en   timestamptz default now()
+);
+alter table public.horarios_override enable row level security;
+grant all on table public.horarios_override to service_role;

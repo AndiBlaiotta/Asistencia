@@ -177,6 +177,13 @@
     .ag-ev.falta     { background: #fee2e2; border-color: #dc2626; }
     .ag-ev.choque { outline: 2px solid #dc2626; outline-offset: -1px; }
     .ag-choque-tag { color: #dc2626; font-weight: 800; font-size: 10px; }
+
+    /* ---- EDITAR HORARIOS ---- */
+    .he-dia { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+    .he-dia > label { display: flex; align-items: center; gap: 6px; min-width: 96px; margin: 0; text-transform: none; font-size: 13px; color: var(--black); }
+    .he-dia input[type="time"] { width: auto; flex: 1; min-width: 86px; padding: 8px 8px; margin: 0; }
+    .he-dia .he-a { color: var(--gray); font-weight: 700; }
+    .he-dia.off input[type="time"] { opacity: .4; pointer-events: none; }
     #fo-empleados {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
@@ -889,6 +896,7 @@
       <button class="btn btn-primary admin-sub-btn" onclick="openAdminTardanzas()">⏰ Llegadas tarde</button>
       <button class="btn btn-primary admin-sub-btn" onclick="openAdminServiciosLista()">📍 Fichadas por servicio</button>
       <button class="btn btn-primary admin-sub-btn" onclick="openAdminServiciosDom()">📇 Servicios y domicilios</button>
+      <button class="btn btn-primary admin-sub-btn" onclick="openAdminHorarioEdit()">🕐 Editar horarios de servicios</button>
       <button class="btn btn-primary admin-sub-btn" onclick="openAdminHorasExtra()">⏱️ Horas extra</button>
       <button class="btn btn-primary admin-sub-btn" onclick="openAdminTiempoExtra()">⏱️ Tiempo extra a aprobar</button>
       <button class="btn btn-primary admin-sub-btn" onclick="openAdminNovedades()">📄 Planilla de novedades</button>
@@ -1176,6 +1184,15 @@
     <div id="ag-grid"></div>
   </div>
 
+  <!-- EDITAR HORARIOS DE SERVICIOS (Fase 3) -->
+  <div id="admin-step-horarioedit" style="display:none;">
+    <button class="btn btn-cambiar" onclick="adminBackEmpleados()">↩ Volver</button>
+    <div class="section-title" style="margin-top:16px;">🕐 Editar horarios de servicios</div>
+    <div style="font-size:12px;color:var(--gray);margin-bottom:8px;">Cambiá los días y horarios de un servicio. El cambio vale para fichar, tardanzas, faltas y la agenda. (Esto no crea ni borra servicios, solo cambia su horario.)</div>
+    <button class="btn-refresh" onclick="loadHorariosServicios()">🔄 Actualizar</button>
+    <div id="he-lista"></div>
+  </div>
+
   <!-- TIEMPO EXTRA: aprobar/anular el tiempo extra detectado en las salidas -->
   <div id="admin-step-tiempoextra" style="display:none;">
     <button class="btn btn-cambiar" onclick="adminBackEmpleados()">↩ Volver</button>
@@ -1341,6 +1358,19 @@
     <div id="mag-choque"></div>
     <div id="mag-lista"></div>
     <button class="btn btn-cambiar" style="margin-top:10px;" onclick="cerrarAgendaModal()">Cerrar</button>
+  </div>
+</div>
+
+<!-- ==================== MODAL: EDITAR HORARIO DE UN SERVICIO ==================== -->
+<div id="modal-horario" class="modal-overlay" style="display:none;">
+  <div class="modal-box modal-scroll">
+    <div class="modal-title" style="color:var(--cyan);">🕐 Editar horario</div>
+    <div class="modal-sub" id="mhor-sub"></div>
+    <div style="font-size:12px;color:var(--gray);margin:4px 0 10px;">Tildá los días que trabaja y poné el horario de cada uno.</div>
+    <div id="mhor-dias"></div>
+    <button class="btn btn-primary" style="margin-top:12px;" onclick="guardarHorario()">💾 Guardar horario</button>
+    <button class="btn btn-cambiar" onclick="cerrarHorarioModal()">Cancelar</button>
+    <div id="mhor-msg" style="margin-top:6px;font-size:13px;"></div>
   </div>
 </div>
 
@@ -2156,6 +2186,7 @@
 
     getLocation();
     renderServices();
+    cargarHorariosOverrides();
     cargarCoberturas();
     cargarSuplencias();
     cargarFinales();
@@ -2163,6 +2194,39 @@
     cargarPermisosHoy();
     cargarDeptosFichables();
     cargarCambiosTurno();
+  }
+
+  // Trae los horarios editados desde la app y los aplica sobre SERVICIOS (en memoria),
+  // así la lista de fichar, la tardanza y los selectores usan los horarios nuevos.
+  // El backend igual revalida todo (es la fuente autoritativa).
+  function textoDeDias(dias) {
+    const DIA3 = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
+    const fmtH = h => { const m = /^(\d{1,2}):(\d{2})/.exec(h || ""); if (!m) return h || ""; return (+m[1]) + (m[2] === "00" ? "" : ":" + m[2]); };
+    const grupos = {}; // rango -> [dows]
+    [1, 2, 3, 4, 5, 6, 0].forEach(dw => {
+      const par = dias[dw] || dias[String(dw)]; if (!par) return;
+      const rango = fmtH(par[0]) + "–" + fmtH(par[1]);
+      (grupos[rango] = grupos[rango] || []).push(DIA3[dw]);
+    });
+    return Object.keys(grupos).map(r => grupos[r].join("/") + " " + r).join(" · ");
+  }
+  function aplicarHorariosOverrides(records) {
+    (records || []).forEach(o => {
+      const arr = SERVICIOS[o.empleado]; if (!arr) return;
+      const s = arr.find(x => x.nombre === o.servicio); if (!s) return;
+      const starts = {};
+      Object.keys(o.dias || {}).forEach(dw => { if (o.dias[dw] && o.dias[dw][0]) starts[dw] = o.dias[dw][0]; });
+      s.horario = { texto: textoDeDias(o.dias || {}), starts };
+    });
+  }
+  async function cargarHorariosOverrides() {
+    try {
+      const j = await fetchJson({ action: "horariosOverrides", admin: currentUser, empleado: currentUser, usuario: currentUser, hash: currentHash });
+      if (j.status === "ok" && j.records && j.records.length) {
+        aplicarHorariosOverrides(j.records);
+        if (document.getElementById("service-list")) renderServices();
+      }
+    } catch (_) { /* si falla, queda el horario base; el backend igual revalida */ }
   }
 
   // Al abrir la app, restaurar sesión si hay una guardada.
@@ -3700,6 +3764,7 @@
     document.getElementById("admin-nombre").textContent = nombre;
     document.getElementById("screen-login").style.display = "none";
     document.getElementById("screen-admin").style.display = "block";
+    cargarHorariosOverrides();   // aplica los horarios editados sobre SERVICIOS (para conflictos/selectores)
     llenarPreviewSelect();
     renderAdminEmpleados();
   }
@@ -3801,6 +3866,7 @@
     document.getElementById("admin-step-horasasignadas").style.display = step === "horasasignadas" ? "block" : "none";
     document.getElementById("admin-step-finales").style.display = step === "finales" ? "block" : "none";
     document.getElementById("admin-step-agenda").style.display = step === "agenda" ? "block" : "none";
+    document.getElementById("admin-step-horarioedit").style.display = step === "horarioedit" ? "block" : "none";
     document.getElementById("admin-step-clientes").style.display = step === "clientes" ? "block" : "none";
     document.getElementById("admin-step-compras").style.display = step === "compras" ? "block" : "none";
     document.getElementById("admin-step-comprasserv").style.display = step === "comprasserv" ? "block" : "none";
@@ -6818,6 +6884,90 @@
     cerrarAgendaModal(); licEmpleado = titular || "all"; licEstado = "Aceptada"; licSituacion = "all"; openAdminVacaciones();
   }
   function agIrDeptos() { cerrarAgendaModal(); openAdminClientes(); }
+
+  // ---------- EDITAR HORARIOS DE SERVICIOS (Fase 3) ----------
+  let horariosServCache = null;
+  let horModal = null; // { empleado, servicio }
+  const HE_DIAS = [{ d: 1, n: "Lunes" }, { d: 2, n: "Martes" }, { d: 3, n: "Miércoles" },
+    { d: 4, n: "Jueves" }, { d: 5, n: "Viernes" }, { d: 6, n: "Sábado" }, { d: 0, n: "Domingo" }];
+
+  function openAdminHorarioEdit() { adminShowStep("horarioedit"); loadHorariosServicios(); }
+  async function loadHorariosServicios() {
+    const el = document.getElementById("he-lista");
+    el.innerHTML = `<div class="hist-loading">⏳ Cargando...</div>`;
+    try {
+      const j = await fetchJson({ action: "adminHorariosList", admin: currentUser, hash: currentHash });
+      if (j.status !== "ok") throw new Error(j.message || "No se pudo cargar.");
+      horariosServCache = j.records || [];
+      renderHorariosServicios();
+    } catch (e) { el.innerHTML = `<div class="hist-empty" style="color:#ef4444;">❌ ${e.message}</div>`; }
+  }
+  function renderHorariosServicios() {
+    const el = document.getElementById("he-lista");
+    const recs = horariosServCache || [];
+    if (!recs.length) { el.innerHTML = `<div class="hist-empty">No hay servicios.</div>`; return; }
+    const esc = s => (s || "").toString().replace(/'/g, "\\'");
+    const grupos = {};
+    recs.forEach(r => { (grupos[r.empleado] = grupos[r.empleado] || []).push(r); });
+    el.innerHTML = Object.keys(grupos).sort((a, b) => a.localeCompare(b)).map(emp => `
+      <div class="hist-day">
+        <div class="hist-day-label">${emp}</div>
+        ${grupos[emp].map(r => `
+          <div class="hist-row">
+            <div style="min-width:0;">
+              <div class="hr-serv">${r.servicio}${r.editado ? ' <span class="badge" style="background:#e0e7ff;color:#3730a3;">editado</span>' : ""}</div>
+              <div class="hr-hora">${textoDeDias(r.dias || {}) || "— sin horario —"}</div>
+            </div>
+            <button class="btn-mini btn-cambiar" style="margin:0;flex-shrink:0;" onclick="openHorarioModal('${esc(emp)}','${esc(r.servicio)}')">✏️ Editar</button>
+          </div>`).join("")}
+      </div>`).join("");
+  }
+  function openHorarioModal(emp, serv) {
+    const r = (horariosServCache || []).find(x => x.empleado === emp && x.servicio === serv);
+    if (!r) return;
+    horModal = { empleado: emp, servicio: serv };
+    document.getElementById("mhor-sub").textContent = `${serv} · ${emp}`;
+    document.getElementById("mhor-msg").textContent = "";
+    const dias = r.dias || {};
+    document.getElementById("mhor-dias").innerHTML = HE_DIAS.map(x => {
+      const par = dias[x.d] || dias[String(x.d)];
+      const on = !!par;
+      return `<div class="he-dia${on ? "" : " off"}" id="he-row-${x.d}">
+        <label><input type="checkbox" class="he-chk" data-dow="${x.d}" ${on ? "checked" : ""} onchange="heToggle(${x.d})"> ${x.n}</label>
+        <input type="time" class="he-ini" value="${on ? par[0] : ""}">
+        <span class="he-a">a</span>
+        <input type="time" class="he-fin" value="${on ? par[1] : ""}">
+      </div>`;
+    }).join("");
+    document.getElementById("modal-horario").style.display = "flex";
+  }
+  function heToggle(d) {
+    const row = document.getElementById("he-row-" + d);
+    row.classList.toggle("off", !row.querySelector(".he-chk").checked);
+  }
+  function cerrarHorarioModal() { document.getElementById("modal-horario").style.display = "none"; horModal = null; }
+  async function guardarHorario() {
+    if (!horModal) return;
+    const msg = document.getElementById("mhor-msg");
+    const dias = {}; let err = "";
+    HE_DIAS.forEach(x => {
+      const row = document.getElementById("he-row-" + x.d);
+      if (!row.querySelector(".he-chk").checked) return;
+      const ini = row.querySelector(".he-ini").value, fin = row.querySelector(".he-fin").value;
+      if (!ini || !fin) { err = err || `Completá el horario del ${x.n.toLowerCase()}.`; return; }
+      if (ini >= fin) { err = err || `En ${x.n.toLowerCase()}, el fin debe ser mayor al inicio.`; return; }
+      dias[x.d] = [ini, fin];
+    });
+    if (err) { msg.className = "error"; msg.textContent = "❌ " + err; return; }
+    if (!Object.keys(dias).length) { msg.className = "error"; msg.textContent = "❌ Tildá al menos un día."; return; }
+    msg.className = ""; msg.textContent = "Guardando...";
+    const j = await fetchJson({ action: "adminSetHorario", admin: currentUser, hash: currentHash,
+      empleado: horModal.empleado, servicio: horModal.servicio, dias: JSON.stringify(dias) });
+    if (j.status !== "ok") { msg.className = "error"; msg.textContent = "❌ " + (j.message || "No se pudo."); return; }
+    aplicarHorariosOverrides([{ empleado: horModal.empleado, servicio: horModal.servicio, dias }]);
+    cerrarHorarioModal();
+    loadHorariosServicios();
+  }
 
   function openAdminFinales() {
     adminShowStep("finales");

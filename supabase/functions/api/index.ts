@@ -178,8 +178,10 @@ const SERVICIOS_LIBRES = ["Horas Extras", "Suplencias",
   "Servicios extra dentro del horario"];
 const COBERTURA_FO_PREFIX = "fo:";
 
-// ⚠️ Horarios AUTORITATIVOS (duplicado a propósito con SERVICIOS en index.html).
-const HORARIOS: Record<string, Record<string, Record<number, string[]>>> = {
+// ⚠️ Horarios AUTORITATIVOS BASE (duplicado a propósito con SERVICIOS en index.html).
+// `HORARIOS` (abajo) = base + overrides editados desde la app (tabla horarios_override),
+// refrescado por request con refreshHorarios(). Toda la lógica usa `HORARIOS`.
+const HORARIOS_BASE: Record<string, Record<string, Record<number, string[]>>> = {
   "Maria Decimas": {
     "Azopardo":   { 2: ["08:00", "10:00"], 5: ["08:00", "10:00"] },
     "Bayardi":    { 1: ["08:00", "11:00"], 3: ["08:00", "11:00"], 5: ["10:00", "13:00"] },
@@ -240,6 +242,30 @@ const FERIADOS_SET: Record<number, boolean> = (() => {
   return s;
 })();
 const esFeriado = (fechaInt: number) => !!FERIADOS_SET[fechaInt];
+
+// Copia mutable = base + overrides (editados desde la app). refreshHorarios() la
+// rearma por request desde la tabla horarios_override (cacheada 60s). Si la tabla no
+// existe o falla, queda la última versión (al inicio, la base) → la app no se rompe.
+let HORARIOS: Record<string, Record<string, Record<number, string[]>>> = JSON.parse(JSON.stringify(HORARIOS_BASE));
+let horariosLoadedAt = 0;
+async function refreshHorarios() {
+  if (horariosLoadedAt && Date.now() - horariosLoadedAt < 60000) return;
+  try {
+    const rows = await supaSelect("horarios_override", "select=empleado,servicio,dias");
+    const merged: any = JSON.parse(JSON.stringify(HORARIOS_BASE));
+    rows.forEach((r: any) => {
+      const emp = (r.empleado || "").toString(), serv = (r.servicio || "").toString();
+      if (!emp || !serv) return;
+      let dias: any = {};
+      try { dias = JSON.parse(r.dias || "{}"); } catch { dias = {}; }
+      merged[emp] = merged[emp] || {};
+      if (dias && Object.keys(dias).length) merged[emp][serv] = dias;
+      else delete merged[emp][serv]; // sin días = servicio desactivado
+    });
+    HORARIOS = merged;
+    horariosLoadedAt = Date.now();
+  } catch (_) { /* mantener la versión previa */ }
+}
 
 // Servicios con 2+ empleados asignados (según HORARIOS). En un feriado, si en uno de
 // estos servicios fue uno y el otro no, al que no fue NO se le marca falta automática:
@@ -1183,6 +1209,8 @@ Deno.serve(async (req) => {
   for (const [k, v] of url.searchParams) p[k] = v;
 
   try {
+    await refreshHorarios(); // aplica los horarios editados desde la app (cacheado 60s)
+
     // ---- LOGIN ----
     if (p.action === "login") {
       const usuario = resolverUsuario(p.empleado);
@@ -2043,6 +2071,67 @@ Deno.serve(async (req) => {
       });
 
       return jsonOut({ status: "ok", desde: p.desde, dias, events });
+    }
+
+    // ---- HORARIOS: listar servicios con su horario actual (admin, para editar) ----
+    if (p.action === "adminHorariosList") {
+      if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
+      let edited = new Set<string>();
+      try {
+        const ov = await supaSelect("horarios_override", "select=empleado,servicio");
+        edited = new Set(ov.map((o: any) => (o.empleado || "") + "||" + (o.servicio || "")));
+      } catch (_) { /* tabla aún no creada */ }
+      const out: any[] = [];
+      Object.keys(HORARIOS_BASE).forEach((emp) =>
+        Object.keys(HORARIOS_BASE[emp]).forEach((serv) => {
+          out.push({ empleado: emp, servicio: serv, dias: (HORARIOS[emp] || {})[serv] || {}, editado: edited.has(emp + "||" + serv) });
+        }));
+      out.sort((a, b) => a.empleado.localeCompare(b.empleado) || a.servicio.localeCompare(b.servicio));
+      return jsonOut({ status: "ok", records: out });
+    }
+
+    // ---- HORARIOS: guardar el horario editado de un servicio (admin) ----
+    if (p.action === "adminSetHorario" && p.empleado && p.servicio) {
+      if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
+      if (!(HORARIOS_BASE[p.empleado] || {})[p.servicio]) return jsonOut({ status: "error", message: "Servicio inválido" });
+      let dias: any = {};
+      try { dias = JSON.parse(p.dias || "{}"); } catch { return jsonOut({ status: "error", message: "Horario inválido" }); }
+      const reHora = /^([01]\d|2[0-3]):[0-5]\d$/;
+      const limpio: Record<string, string[]> = {};
+      for (const k of Object.keys(dias)) {
+        const dow = Number(k);
+        if (!(dow >= 0 && dow <= 6)) continue;
+        const par = dias[k];
+        if (!Array.isArray(par) || par.length !== 2) continue;
+        const ini = (par[0] || "").toString(), fin = (par[1] || "").toString();
+        if (!reHora.test(ini) || !reHora.test(fin)) return jsonOut({ status: "error", message: `Horario inválido en ${DIAS_NOMBRE[dow] || k}` });
+        if (ini >= fin) return jsonOut({ status: "error", message: `El fin debe ser mayor al inicio (${DIAS_NOMBRE[dow] || k})` });
+        limpio[String(dow)] = [ini, fin];
+      }
+      if (!Object.keys(limpio).length) return jsonOut({ status: "error", message: "Poné al menos un día con horario" });
+      const clave = p.empleado + "||" + p.servicio;
+      const payload = { clave, empleado: p.empleado, servicio: p.servicio, dias: JSON.stringify(limpio), actualizado: fechaHoraHoy() };
+      const existe = await supaSelect("horarios_override", `clave=eq.${eq(clave)}&select=id&limit=1`);
+      if (existe.length) await supaUpdate("horarios_override", `clave=eq.${eq(clave)}`, { dias: payload.dias, actualizado: payload.actualizado });
+      else await supaInsert("horarios_override", payload);
+      horariosLoadedAt = 0; // forzar refresco en el próximo request
+      return jsonOut({ status: "ok" });
+    }
+
+    // ---- HORARIOS: overrides para que el FRONT actualice SERVICIOS (cualquier usuario) ----
+    if (p.action === "horariosOverrides") {
+      const ok = (await checkAdmin(p.admin, p.hash))
+        || (p.empleado && await checkAuth(p.empleado, p.hash))
+        || (p.usuario && await checkSupervisor(p.usuario, p.hash));
+      if (!ok) return jsonOut({ status: "error", message: "No autorizado" });
+      let records: any[] = [];
+      try {
+        records = (await supaSelect("horarios_override", "select=empleado,servicio,dias")).map((r: any) => {
+          let dias: any = {}; try { dias = JSON.parse(r.dias || "{}"); } catch { dias = {}; }
+          return { empleado: (r.empleado || "").toString(), servicio: (r.servicio || "").toString(), dias };
+        });
+      } catch (_) { records = []; }
+      return jsonOut({ status: "ok", records });
     }
 
     // ---- ADMIN: editar final ----
