@@ -179,11 +179,12 @@
     .ag-choque-tag { color: #dc2626; font-weight: 800; font-size: 10px; }
 
     /* ---- EDITAR HORARIOS ---- */
-    .he-dia { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+    .he-dia { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
     .he-dia > label { display: flex; align-items: center; gap: 6px; min-width: 96px; margin: 0; text-transform: none; font-size: 13px; color: var(--black); }
-    .he-dia input[type="time"] { width: auto; flex: 1; min-width: 86px; padding: 8px 8px; margin: 0; }
+    .he-dia .hora-sel { flex: 1 1 110px; min-width: 0; }
+    .he-dia .hora-sel select { padding: 10px 6px; }
     .he-dia .he-a { color: var(--gray); font-weight: 700; }
-    .he-dia.off input[type="time"] { opacity: .4; pointer-events: none; }
+    .he-dia.off .hora-sel { opacity: .4; pointer-events: none; }
     #fo-empleados {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
@@ -6934,11 +6935,13 @@
       const on = !!par;
       return `<div class="he-dia${on ? "" : " off"}" id="he-row-${x.d}">
         <label><input type="checkbox" class="he-chk" data-dow="${x.d}" ${on ? "checked" : ""} onchange="heToggle(${x.d})"> ${x.n}</label>
-        <input type="time" class="he-ini" value="${on ? par[0] : ""}">
+        <input type="time" id="he-ini-${x.d}" value="${on ? par[0] : ""}">
         <span class="he-a">a</span>
-        <input type="time" class="he-fin" value="${on ? par[1] : ""}">
+        <input type="time" id="he-fin-${x.d}" value="${on ? par[1] : ""}">
       </div>`;
     }).join("");
+    // Convierte los <input type="time"> a selects 24h propios (mismo sistema que el resto de la app).
+    upgradarCamposFechaHora(document.getElementById("mhor-dias"));
     document.getElementById("modal-horario").style.display = "flex";
   }
   function heToggle(d) {
@@ -6953,7 +6956,7 @@
     HE_DIAS.forEach(x => {
       const row = document.getElementById("he-row-" + x.d);
       if (!row.querySelector(".he-chk").checked) return;
-      const ini = row.querySelector(".he-ini").value, fin = row.querySelector(".he-fin").value;
+      const ini = document.getElementById("he-ini-" + x.d).value, fin = document.getElementById("he-fin-" + x.d).value;
       if (!ini || !fin) { err = err || `Completá el horario del ${x.n.toLowerCase()}.`; return; }
       if (ini >= fin) { err = err || `En ${x.n.toLowerCase()}, el fin debe ser mayor al inicio.`; return; }
       dias[x.d] = [ini, fin];
