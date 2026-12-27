@@ -104,8 +104,16 @@ create table if not exists finales_obra (
   creado     text,
   tipo       text,
   serie_id   text,
+  servicio   text,
+  materiales text,
   creado_en  timestamptz default now()
 );
+-- Columnas para "Limpieza especial" (evento atado a un servicio existente):
+--   servicio   = nombre del servicio al que pertenece (prefill de dirección)
+--   materiales = aclaración de lo que se necesita para la actividad
+-- Se agregaron sobre finales_obra ya existente vía Management API.
+alter table finales_obra add column if not exists servicio   text;
+alter table finales_obra add column if not exists materiales text;
 
 -- 8) Faltas / Ausencias
 create table if not exists ausencias (

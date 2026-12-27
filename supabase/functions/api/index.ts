@@ -31,7 +31,10 @@ const SUPERVISORES = ["Alejandro Jelvez", "Carlos Fiorentino"];
 const CLIENTES = ["Milagros Salim"];
 const DEPTOS_PERSONAS = ["Alejandro Jelvez", "Milagros Jelvez"];
 
-const EVENTO_TIPOS = ["Final de obra", "Suplencias de servicios fuera de TRAPO"];
+const EVENTO_TIPOS = ["Final de obra", "Suplencias de servicios fuera de TRAPO", "Limpieza especial"];
+// Eventos atados a un servicio existente (la detección de conflicto es por
+// SOLAPE de hora, no por "todo el día"). Hoy solo "Limpieza especial".
+const EVENTO_POR_SERVICIO = ["Limpieza especial"];
 const LICENCIA_TIPOS = ["Vacaciones", "Licencia médica", "Días de estudio", "Ausente con aviso"];
 const PERMISO_TIPOS  = ["Llegada más tarde", "Retiro anticipado"];
 
@@ -175,7 +178,7 @@ const SERVICIOS_SIN_SUPERVISION = ["Acorus"];
 
 const SERVICIOS_LIBRES = ["Horas Extras", "Suplencias",
   "Suplencias de servicios fuera de TRAPO", "Final de obra",
-  "Servicios extra dentro del horario"];
+  "Servicios extra dentro del horario", "Limpieza especial"];
 const COBERTURA_FO_PREFIX = "fo:";
 
 // ⚠️ Horarios AUTORITATIVOS BASE (duplicado a propósito con SERVICIOS en index.html).
@@ -785,12 +788,60 @@ function serviciosRegularesEnFecha(empleado: string, fechaDMY: string) {
 async function borrarCoberturasDeFinal(finalId: string) {
   await supaDelete("coberturas", `vacacion_id=eq.${eq(COBERTURA_FO_PREFIX + finalId)}`);
 }
-function validarResolucionesFinal(fechaDMY: string, empleados: string[], resoluciones: any[]): { error?: string; ok?: boolean; aCrear?: string[][] } {
+// ¿Se pisan en el tiempo [aIni,aFin) y [bIni,bFin)? (test de solapamiento clásico)
+function rangosSeSolapan(aIni: string, aFin: string, bIni: string, bFin: string): boolean {
+  const a1 = horaAMin(aIni), a2 = horaAMin(aFin), b1 = horaAMin(bIni), b2 = horaAMin(bFin);
+  if ([a1, a2, b1, b2].some(isNaN)) return false;
+  return a1 < b2 && b1 < a2;
+}
+// Servicios regulares de un empleado en una fecha que SE PISAN con la ventana
+// [inicio,fin] dada (para "Limpieza especial": solo cuenta como conflicto lo que
+// se superpone en hora, no toda la jornada).
+function serviciosRegularesSolapados(empleado: string, fechaDMY: string, inicio: string, fin: string) {
+  return serviciosRegularesEnFecha(empleado, fechaDMY)
+    .filter((c: any) => rangosSeSolapan(inicio, fin, c.inicio, c.fin));
+}
+// Otros eventos (finales / limpiezas especiales) ya asignados a un empleado ese
+// día que se pisan en hora con la ventana dada. Solo informativo (aviso): no se
+// reasignan solos. `excluir` = app_id a ignorar (al editar el mismo evento).
+async function avisosEventosSolapados(empleados: string[], fechaDMY: string, inicio: string, fin: string, excluir: string) {
+  const out: { empleado: string; texto: string }[] = [];
+  const fInt = fechaAInt(fechaDMY);
+  const rows = await supaSelect("finales_obra", "select=app_id,fecha,inicio,fin,empleados,tipo");
+  rows.forEach((r: any) => {
+    if ((r.app_id || "") === excluir) return;
+    if (fechaAInt(r.fecha) !== fInt) return;
+    if (!rangosSeSolapan(inicio, fin, (r.inicio || "").toString(), (r.fin || "").toString())) return;
+    const emps = (r.empleados || "").toString().split("|").map((s: string) => s.trim());
+    empleados.forEach((e) => {
+      if (emps.indexOf(e) !== -1) out.push({ empleado: e, texto: `${e}: ya tiene "${r.tipo || "Final de obra"}" ${r.inicio}–${r.fin} ese día` });
+    });
+  });
+  return out;
+}
+// Arma la lista de conflictos (servicios regulares que se pisan) en el formato
+// que espera el panel del front. `ventana` = [inicio,fin] cuando el conflicto es
+// por hora (Limpieza especial); si no, se toman TODOS los servicios del día.
+function conflictosRegulares(empleados: string[], fechaDMY: string, ventana?: [string, string]) {
+  const out: { empleado: string; servicio: string; inicio: string; fin: string; texto: string }[] = [];
+  for (const emp of empleados) {
+    const lista = ventana
+      ? serviciosRegularesSolapados(emp, fechaDMY, ventana[0], ventana[1])
+      : serviciosRegularesEnFecha(emp, fechaDMY);
+    lista.forEach((c: any) => out.push({ empleado: emp, servicio: c.servicio, inicio: c.inicio, fin: c.fin,
+      texto: `${c.inicio}–${c.fin}` }));
+  }
+  return out;
+}
+function validarResolucionesFinal(fechaDMY: string, empleados: string[], resoluciones: any[], ventana?: [string, string]): { error?: string; ok?: boolean; aCrear?: string[][] } {
   const resMap: Record<string, any> = {};
   (resoluciones || []).forEach((r) => { resMap[(r.empleado || "") + "||" + (r.servicio || "")] = r; });
   const aCrear: string[][] = [];
   for (const emp of empleados) {
-    for (const conf of serviciosRegularesEnFecha(emp, fechaDMY)) {
+    const regulares = ventana
+      ? serviciosRegularesSolapados(emp, fechaDMY, ventana[0], ventana[1])
+      : serviciosRegularesEnFecha(emp, fechaDMY);
+    for (const conf of regulares) {
       const serv = conf.servicio;
       const r = resMap[emp + "||" + serv];
       if (!r || !r.accion) return { error: `Falta resolver el servicio "${serv}" de ${emp} (${fechaDMY}).` };
@@ -817,8 +868,8 @@ async function escribirCoberturasFinal(finalId: string, fechaDMY: string, aCrear
     })));
   }
 }
-async function aplicarResolucionesFinal(finalId: string, fechaDMY: string, empleados: string[], resoluciones: any[]) {
-  const v = validarResolucionesFinal(fechaDMY, empleados, resoluciones);
+async function aplicarResolucionesFinal(finalId: string, fechaDMY: string, empleados: string[], resoluciones: any[], ventana?: [string, string]) {
+  const v = validarResolucionesFinal(fechaDMY, empleados, resoluciones, ventana);
   if (v.error) return { error: v.error };
   await escribirCoberturasFinal(finalId, fechaDMY, v.aCrear!);
   return { ok: true };
@@ -1886,14 +1937,29 @@ Deno.serve(async (req) => {
       for (const e of empleados) if (!esEmpleado(e)) return jsonOut({ status: "error", message: "Empleado inválido: " + e });
       const tipo = (p.tipo || "Final de obra").toString();
       if (EVENTO_TIPOS.indexOf(tipo) === -1) return jsonOut({ status: "error", message: "Tipo de evento inválido" });
+      const porServicio = EVENTO_POR_SERVICIO.indexOf(tipo) !== -1;
+      const servicio = (p.servicio || "").toString().trim();
+      const materiales = (p.materiales || "").toString().trim();
+      if (porServicio && !servicio) return jsonOut({ status: "error", message: "Elegí el servicio" });
+      const ventana: [string, string] | undefined = porServicio ? [inicio, fin] : undefined;
       let resoluciones: any[] = [];
       if (p.resoluciones) { try { resoluciones = JSON.parse(p.resoluciones) || []; } catch { return jsonOut({ status: "error", message: "Resoluciones inválidas" }); } }
+      // Limpieza especial: si hay conflictos de hora y todavía no mandó resoluciones,
+      // devolvemos los conflictos para que el admin resuelva (reemplazar/justificar).
+      if (porServicio && !p.resoluciones) {
+        const conflictos = conflictosRegulares(empleados, p.fecha, ventana);
+        if (conflictos.length) {
+          const avisos = await avisosEventosSolapados(empleados, p.fecha, inicio, fin, "");
+          return jsonOut({ status: "conflictos", conflictos, avisos });
+        }
+      }
       const id = uuid8();
-      const rc = await aplicarResolucionesFinal(id, p.fecha, empleados, resoluciones);
+      const rc = await aplicarResolucionesFinal(id, p.fecha, empleados, resoluciones, ventana);
       if (rc.error) return jsonOut({ status: "error", message: rc.error });
       await supaInsert("finales_obra", {
         app_id: id, fecha: p.fecha, inicio, fin, direccion, empleados: empleados.join(" | "),
         nota: (p.nota || "").toString().trim(), creado: fechaHoraHoy(), tipo, serie_id: "",
+        servicio: porServicio ? servicio : "", materiales: porServicio ? materiales : "",
       });
       return jsonOut({ status: "ok", id });
     }
@@ -1913,6 +1979,7 @@ Deno.serve(async (req) => {
       for (const e of empleados) if (!esEmpleado(e)) return jsonOut({ status: "error", message: "Empleado inválido: " + e });
       const tipo = (p.tipo || "Final de obra").toString();
       if (EVENTO_TIPOS.indexOf(tipo) === -1) return jsonOut({ status: "error", message: "Tipo de evento inválido" });
+      if (EVENTO_POR_SERVICIO.indexOf(tipo) !== -1) return jsonOut({ status: "error", message: "La limpieza especial se programa en una sola fecha" });
       const diasSet: Record<number, boolean> = {};
       (p.dias || "").toString().split(",").forEach((d) => { const n = parseInt(d, 10); if (n >= 0 && n <= 6) diasSet[n] = true; });
       if (!Object.keys(diasSet).length) return jsonOut({ status: "error", message: "Elegí al menos un día de la semana" });
@@ -1949,11 +2016,12 @@ Deno.serve(async (req) => {
     // ---- ADMIN: listar finales ----
     if (p.action === "adminFinalesObra") {
       if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
-      const records = (await supaSelect("finales_obra", "select=app_id,fecha,inicio,fin,direccion,empleados,nota,tipo,serie_id"))
+      const records = (await supaSelect("finales_obra", "select=app_id,fecha,inicio,fin,direccion,empleados,nota,tipo,serie_id,servicio,materiales"))
         .map((r) => ({
           id: r.app_id, fecha: r.fecha, inicio: r.inicio, fin: r.fin, direccion: r.direccion,
           empleados: (r.empleados || "").toString().split("|").map((s: string) => s.trim()).filter(Boolean),
           nota: r.nota, tipo: (r.tipo || "Final de obra").toString(), serieId: (r.serie_id || "").toString(),
+          servicio: (r.servicio || "").toString(), materiales: (r.materiales || "").toString(),
         }));
       records.sort((a, b) => fechaAInt(b.fecha) - fechaAInt(a.fecha));
       return jsonOut({ status: "ok", records });
@@ -1971,7 +2039,7 @@ Deno.serve(async (req) => {
       const vacs = await vacacionesVals_();
       const cobs = await coberturasVals_();
       const sols = await solicitudesVals_();
-      const finales = await supaSelect("finales_obra", "select=app_id,fecha,inicio,fin,direccion,empleados,tipo");
+      const finales = await supaSelect("finales_obra", "select=app_id,fecha,inicio,fin,direccion,empleados,tipo,servicio,materiales,nota");
       const auslist = await supaSelect("ausencias", "select=app_id,empleado,fecha,servicio,clasificacion");
 
       // Licencias por empleado (Aceptada/Pendiente)
@@ -2044,11 +2112,15 @@ Deno.serve(async (req) => {
         if (!enRango(fstr)) return;
         const emps = (r.empleados || "").toString().split("|").map((s: string) => s.trim()).filter(Boolean);
         const tipo = (r.tipo || "Final de obra").toString();
-        const kind = tipo.indexOf("Suplencia") === 0 ? "suplencia" : "final";
+        const kind = tipo === "Limpieza especial" ? "limpieza"
+          : tipo.indexOf("Suplencia") === 0 ? "suplencia" : "final";
+        const serv = (r.servicio || "").toString();
+        const titulo = kind === "limpieza" ? ("Limpieza especial" + (serv ? " · " + serv : ""))
+          : kind === "suplencia" ? "Suplencia fuera de TRAPO" : "Final de obra";
         emps.forEach((emp: string) => events.push({
-          id: (r.app_id || "").toString(), empleado: emp, fecha: fstr, tipo: kind,
-          titulo: kind === "suplencia" ? "Suplencia fuera de TRAPO" : "Final de obra",
+          id: (r.app_id || "").toString(), empleado: emp, fecha: fstr, tipo: kind, titulo,
           inicio: (r.inicio || "").toString(), fin: (r.fin || "").toString(), dir: (r.direccion || "").toString(),
+          servicio: serv, materiales: (r.materiales || "").toString(), nota: (r.nota || "").toString(),
         }));
       });
 
@@ -2149,14 +2221,27 @@ Deno.serve(async (req) => {
       for (const e of empleados) if (!esEmpleado(e)) return jsonOut({ status: "error", message: "Empleado inválido: " + e });
       const tipo = (p.tipo || "Final de obra").toString();
       if (EVENTO_TIPOS.indexOf(tipo) === -1) return jsonOut({ status: "error", message: "Tipo de evento inválido" });
+      const porServicio = EVENTO_POR_SERVICIO.indexOf(tipo) !== -1;
+      const servicio = (p.servicio || "").toString().trim();
+      const materiales = (p.materiales || "").toString().trim();
+      if (porServicio && !servicio) return jsonOut({ status: "error", message: "Elegí el servicio" });
+      const ventana: [string, string] | undefined = porServicio ? [inicio, fin] : undefined;
       let resoluciones: any[] = [];
       if (p.resoluciones) { try { resoluciones = JSON.parse(p.resoluciones) || []; } catch { return jsonOut({ status: "error", message: "Resoluciones inválidas" }); } }
       const existe = await supaSelect("finales_obra", `app_id=eq.${eq(p.id)}&select=id&limit=1`);
       if (!existe.length) return jsonOut({ status: "error", message: "No encontrado" });
-      const rc = await aplicarResolucionesFinal(p.id, p.fecha, empleados, resoluciones);
+      if (porServicio && !p.resoluciones) {
+        const conflictos = conflictosRegulares(empleados, p.fecha, ventana);
+        if (conflictos.length) {
+          const avisos = await avisosEventosSolapados(empleados, p.fecha, inicio, fin, p.id);
+          return jsonOut({ status: "conflictos", conflictos, avisos });
+        }
+      }
+      const rc = await aplicarResolucionesFinal(p.id, p.fecha, empleados, resoluciones, ventana);
       if (rc.error) return jsonOut({ status: "error", message: rc.error });
       await supaUpdate("finales_obra", `app_id=eq.${eq(p.id)}`, {
         fecha: p.fecha, inicio, fin, direccion, empleados: empleados.join(" | "), nota: (p.nota || "").toString().trim(), tipo,
+        servicio: porServicio ? servicio : "", materiales: porServicio ? materiales : "",
       });
       return jsonOut({ status: "ok", id: p.id });
     }
@@ -2176,12 +2261,12 @@ Deno.serve(async (req) => {
       if (!(await checkAuth(p.empleado, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
       const hoyInt = fechaAInt(p.fecha || fechaHoy());
       const records: any[] = [];
-      (await supaSelect("finales_obra", "select=app_id,fecha,inicio,fin,direccion,empleados,nota,tipo")).forEach((r) => {
+      (await supaSelect("finales_obra", "select=app_id,fecha,inicio,fin,direccion,empleados,nota,tipo,servicio,materiales")).forEach((r) => {
         const empleados = (r.empleados || "").toString().split("|").map((s: string) => s.trim()).filter(Boolean);
         if (empleados.indexOf(p.empleado) === -1) return;
         const fInt = fechaAInt(r.fecha);
         if (!isNaN(fInt) && !isNaN(hoyInt) && fInt < hoyInt) return;
-        records.push({ id: r.app_id, fecha: r.fecha, inicio: r.inicio, fin: r.fin, direccion: r.direccion, nota: r.nota, tipo: (r.tipo || "Final de obra").toString(), companeros: empleados.filter((e: string) => e !== p.empleado) });
+        records.push({ id: r.app_id, fecha: r.fecha, inicio: r.inicio, fin: r.fin, direccion: r.direccion, nota: r.nota, tipo: (r.tipo || "Final de obra").toString(), servicio: (r.servicio || "").toString(), materiales: (r.materiales || "").toString(), companeros: empleados.filter((e: string) => e !== p.empleado) });
       });
       records.sort((a, b) => fechaAInt(a.fecha) - fechaAInt(b.fecha));
       return jsonOut({ status: "ok", records });

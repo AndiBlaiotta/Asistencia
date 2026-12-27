@@ -171,6 +171,7 @@
     .ag-ev.servicio  { background: #e6f4fa; border-color: #1a8fbe; }
     .ag-ev.cobertura { background: #dcfce7; border-color: #16a34a; }
     .ag-ev.final     { background: #ffedd5; border-color: #ea580c; }
+    .ag-ev.limpieza  { background: #fce7f3; border-color: #db2777; }
     .ag-ev.suplencia { background: #ede9fe; border-color: #7c3aed; }
     .ag-ev.depto     { background: #e2e8f0; border-color: #475569; }
     .ag-ev.licencia  { background: #fef9c3; border-color: #ca8a04; }
@@ -1044,7 +1045,13 @@
     <select id="fo-tipo" onchange="onFinalTipoChange()">
       <option value="Final de obra">🏗️ Final de obra</option>
       <option value="Suplencias de servicios fuera de TRAPO">🧭 Suplencia fuera de TRAPO</option>
+      <option value="Limpieza especial">✨ Limpieza especial</option>
     </select>
+    <!-- Solo para Limpieza especial: elegir el servicio (precarga dirección + empleado) -->
+    <div id="fo-servicio-wrap" style="display:none;">
+      <label for="fo-servicio">Servicio</label>
+      <select id="fo-servicio" onchange="onFinalServicioChange()"></select>
+    </div>
     <div id="fo-modo-wrap">
       <label>¿Cuándo?</label>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
@@ -1082,8 +1089,13 @@
     </div>
     <label>Dirección</label>
     <input type="text" id="fo-dir" placeholder="Calle 123, Localidad">
-    <label>Nota (opcional)</label>
+    <label id="fo-nota-label">Nota (opcional)</label>
     <input type="text" id="fo-nota" placeholder="Ej: llevar hidrolavadora">
+    <!-- Solo para Limpieza especial: qué se necesita / materiales -->
+    <div id="fo-materiales-wrap" style="display:none;">
+      <label for="fo-materiales">¿Qué se necesita? (materiales / aclaraciones)</label>
+      <input type="text" id="fo-materiales" placeholder="Ej: hidrolavadora, productos para vidrios, escalera">
+    </div>
     <label>Empleados asignados</label>
     <div id="fo-empleados"></div>
     <div id="fo-conflictos"></div>
@@ -1569,7 +1581,10 @@
   const SUPLENCIAS   = { nombre: "Suplencias de servicios fuera de TRAPO", custom: true, dirLabel: "Dirección de la suplencia" };
   const FINAL_OBRA   = { nombre: "Final de obra", custom: true, dirLabel: "Dirección de la obra" };
   const EXTRA_HORARIO = { nombre: "Servicios extra dentro del horario", custom: true, dirLabel: "Dirección del servicio extra" };
-  const SERVICIOS_EXTRA = [HORAS_EXTRAS, SUPLENCIAS, FINAL_OBRA, EXTRA_HORARIO];
+  // Limpieza especial: evento que agenda el admin dentro de un servicio (como Final
+  // de obra). No se ficha a mano: solo desde el evento del día (ver serviciosRegistro).
+  const LIMPIEZA_ESP = { nombre: "Limpieza especial", custom: true, dirLabel: "Dirección" };
+  const SERVICIOS_EXTRA = [HORAS_EXTRAS, SUPLENCIAS, FINAL_OBRA, EXTRA_HORARIO, LIMPIEZA_ESP];
 
   // Dueños/administradores: pueden consultar las fichadas de cualquier
   // empleado. La validación real está en el servidor (ADMINS_HASH); esta
@@ -1742,7 +1757,7 @@
     // ahora se ficha SOLO desde el evento que agenda el admin (finalesHoyCards),
     // que ya trae dirección y horario y aparece únicamente el día pactado.
     const base = [...serviciosDe(currentUser).filter(servicioActivoHoy)
-              .filter(s => !(s.custom && s.nombre === "Final de obra")),
+              .filter(s => !(s.custom && (s.nombre === "Final de obra" || s.nombre === "Limpieza especial"))),
             ...coberturasActivas.map(servicioCubiertoObj),
             ...finalesHoyCards(),
             ...deptosFichables];
@@ -1892,13 +1907,18 @@
       const esHoy = f.fecha === hoy;
       const comp = (f.companeros && f.companeros.length)
         ? `<div style="color:#0a2540;font-size:12px;margin-top:2px;">👥 Con: ${f.companeros.join(", ")}</div>` : "";
+      const servTxt = f.servicio
+        ? `<div style="color:#0a2540;font-size:12px;margin-top:2px;">🧹 Servicio: ${f.servicio}</div>` : "";
+      const notaLabel = f.tipo === "Limpieza especial" ? "✅ Hay que hacer" : "📝";
       const nota = f.nota
-        ? `<div style="color:#0a2540;font-size:12px;margin-top:2px;">📝 ${f.nota}</div>` : "";
+        ? `<div style="color:#0a2540;font-size:12px;margin-top:2px;">${notaLabel}: ${f.nota}</div>` : "";
+      const materiales = f.materiales
+        ? `<div style="color:#0a2540;font-size:12px;margin-top:2px;">🧰 Se necesita: ${f.materiales}</div>` : "";
       return `<div style="padding:8px 10px;border-radius:10px;background:#fff4e6;border:1px solid #f3cf9a;margin-bottom:8px;">
         <div style="font-weight:700;color:#0a2540;">${info.icon} ${info.label}${esHoy ? ` <span style="color:#c2410c;">· ¡HOY!</span>` : ""}</div>
         <div style="color:#0a2540;font-size:13px;margin-top:2px;">📅 ${fechaConDia(f.fecha)} · 🕒 ${hora24(f.inicio)}–${hora24(f.fin)}</div>
         <div style="color:#0071A8;font-weight:700;font-size:13px;margin-top:2px;">📍 ${f.direccion}</div>
-        ${comp}${nota}
+        ${servTxt}${comp}${nota}${materiales}
       </div>`;
     }).join("");
     el.innerHTML = `<div class="section-title">🗓️ Eventos programados</div>${items}`;
@@ -6642,16 +6662,61 @@
   // Presentación por tipo de evento programado. El `tipo` es también el nombre
   // del servicio con que se ficha (debe estar en SERVICIOS_EXTRA/SERVICIOS_LIBRES).
   function eventoTipoInfo(tipo) {
-    return tipo === "Suplencias de servicios fuera de TRAPO"
-      ? { icon: "🧭", label: "Suplencia fuera de TRAPO" }
-      : { icon: "🏗️", label: "Final de obra" };
+    if (tipo === "Suplencias de servicios fuera de TRAPO") return { icon: "🧭", label: "Suplencia fuera de TRAPO" };
+    if (tipo === "Limpieza especial") return { icon: "✨", label: "Limpieza especial" };
+    return { icon: "🏗️", label: "Final de obra" };
   }
-  // Adapta el texto del botón al tipo elegido (solo en alta nueva; en edición
-  // queda "Guardar cambios").
+  // Adapta el formulario al tipo elegido: muestra/oculta el servicio y los
+  // materiales (solo para Limpieza especial), ajusta el label de la nota y, en
+  // alta nueva, el texto del botón. La Limpieza especial es siempre de UNA fecha.
   function onFinalTipoChange() {
+    const tipo = document.getElementById("fo-tipo").value;
+    const esLimpieza = tipo === "Limpieza especial";
+    document.getElementById("fo-servicio-wrap").style.display   = esLimpieza ? "" : "none";
+    document.getElementById("fo-materiales-wrap").style.display = esLimpieza ? "" : "none";
+    document.getElementById("fo-nota-label").textContent = esLimpieza ? "¿Qué hay que hacer?" : "Nota (opcional)";
+    document.getElementById("fo-nota").placeholder = esLimpieza ? "Ej: limpieza profunda de cocina y campana" : "Ej: llevar hidrolavadora";
+    // La limpieza especial no admite modo "rango": forzamos una sola fecha.
+    const modoWrap = document.getElementById("fo-modo-wrap");
+    if (esLimpieza) {
+      document.querySelector('input[name="fo-modo"][value="single"]').checked = true;
+      onFinalModoChange();
+      if (!finalObraEditId) modoWrap.style.display = "none";
+      if (document.getElementById("fo-servicio").options.length === 0) renderFinalServicioSelect();
+    } else if (!finalObraEditId) {
+      modoWrap.style.display = "";
+    }
     if (finalObraEditId) return;
-    const info = eventoTipoInfo(document.getElementById("fo-tipo").value);
+    const info = eventoTipoInfo(tipo);
     document.getElementById("fo-submit").textContent = `${info.icon} Programar ${info.label}`;
+  }
+
+  // Opciones del selector de servicio para Limpieza especial: agrupadas por
+  // empleado, cada servicio con su dirección. value = "empleado||servicio".
+  function renderFinalServicioSelect() {
+    const sel = document.getElementById("fo-servicio");
+    const emps = Object.keys(SERVICIOS).sort((a, b) => a.localeCompare(b));
+    let html = `<option value="">— Elegí el servicio —</option>`;
+    emps.forEach(emp => {
+      const servs = (SERVICIOS[emp] || []).filter(s => !s.custom);
+      if (!servs.length) return;
+      html += `<optgroup label="${emp}">` +
+        servs.map(s => `<option value="${emp}||${s.nombre}">${s.nombre}${s.dir ? " — " + s.dir : ""}</option>`).join("") +
+        `</optgroup>`;
+    });
+    sel.innerHTML = html;
+  }
+
+  // Al elegir un servicio: precarga la dirección y marca al empleado titular.
+  function onFinalServicioChange() {
+    const v = document.getElementById("fo-servicio").value;
+    limpiarConflictosFinal();
+    if (!v) return;
+    const parts = v.split("||"), emp = parts[0], serv = parts[1];
+    const s = (SERVICIOS[emp] || []).find(x => x.nombre === serv);
+    if (s && s.dir) document.getElementById("fo-dir").value = s.dir;
+    // Marca al titular (y deja al admin agregar/quitar los que quiera).
+    renderFinalesEmpleadosChecks([emp]);
   }
 
   // Modo del formulario de eventos: "single" (una fecha) o "rango" (repetir en
@@ -6718,6 +6783,7 @@
     { k: "servicio",  label: "Servicio",        c: "#1a8fbe" },
     { k: "cobertura", label: "Cobertura",       c: "#16a34a" },
     { k: "final",     label: "Final de obra",   c: "#ea580c" },
+    { k: "limpieza",  label: "Limpieza especial", c: "#db2777" },
     { k: "suplencia", label: "Suplencia f/TRAPO", c: "#7c3aed" },
     { k: "depto",     label: "Deptos",          c: "#475569" },
     { k: "licencia",  label: "Licencia",        c: "#ca8a04" },
@@ -6826,6 +6892,7 @@
   const AG_LABEL = {
     servicio: "Servicio fijo", cobertura: "Cobertura (suplencia interna)",
     final: "Final de obra", suplencia: "Suplencia fuera de TRAPO",
+    limpieza: "Limpieza especial",
     depto: "Limpieza de depto", licencia: "Licencia / vacaciones", falta: "Falta / ausencia",
   };
   function agendaAbrirCelda(emp, fecha) {
@@ -6845,9 +6912,11 @@
       const extra = [];
       if (e.dir) extra.push("📍 " + e.dir);
       if (e.titular && e.tipo === "cobertura") extra.push("Titular: " + e.titular);
+      if (e.tipo === "limpieza" && e.nota) extra.push("✅ " + e.nota);
+      if (e.tipo === "limpieza" && e.materiales) extra.push("🧰 " + e.materiales);
       if (e.estado) extra.push(e.estado);
       let accion;
-      if (e.tipo === "final" || e.tipo === "suplencia")
+      if (e.tipo === "final" || e.tipo === "suplencia" || e.tipo === "limpieza")
         accion = `<button class="btn-mini btn-cambiar" style="margin:0;" onclick="agIrFinal('${esc(e.id)}')">✏️ Editar este evento</button>`;
       else if (e.tipo === "licencia")
         accion = `<button class="btn-mini btn-cambiar" style="margin:0;" onclick="agIrLicencia('${esc(e.empleado)}')">🏖️ Ver / gestionar licencia</button>`;
@@ -7001,8 +7070,11 @@
     llenarHoraSelect("fo-fin-h", "fo-fin-m");
     document.getElementById("fo-dir").value    = "";
     document.getElementById("fo-nota").value   = "";
+    document.getElementById("fo-materiales").value = "";
     document.getElementById("fo-msg").textContent = "";
     document.getElementById("fo-tipo").value   = "Final de obra";
+    renderFinalServicioSelect();
+    document.getElementById("fo-servicio").value = "";
     document.getElementById("fo-cancel").style.display = "none";
     // Vuelve a modo "una fecha" y muestra el toggle (el rango es solo para alta).
     document.getElementById("fo-modo-wrap").style.display = "";
@@ -7031,6 +7103,15 @@
     document.getElementById("fo-dir").value    = r.direccion || "";
     document.getElementById("fo-nota").value   = r.nota || "";
     document.getElementById("fo-tipo").value   = r.tipo || "Final de obra";
+    renderFinalServicioSelect();
+    document.getElementById("fo-materiales").value = r.materiales || "";
+    onFinalTipoChange();   // muestra/oculta servicio + materiales según el tipo
+    if ((r.tipo === "Limpieza especial") && r.servicio) {
+      // Precarga el servicio sin pisar dirección/empleados (los traemos del registro).
+      const sel = document.getElementById("fo-servicio");
+      const opt = Array.from(sel.options).find(o => o.value.split("||")[1] === r.servicio);
+      sel.value = opt ? opt.value : "";
+    }
     document.getElementById("fo-msg").textContent = "";
     document.getElementById("fo-submit").textContent = "💾 Guardar cambios";
     document.getElementById("fo-cancel").style.display = "";
@@ -7050,6 +7131,7 @@
   }
 
   async function crearFinalObra() {
+    if (document.getElementById("fo-tipo").value === "Limpieza especial") return crearLimpiezaEspecial();
     const msg = document.getElementById("fo-msg");
     const inicio   = leerHoraSelect("fo-inicio-h", "fo-inicio-m");
     const fin      = leerHoraSelect("fo-fin-h", "fo-fin-m");
@@ -7150,6 +7232,81 @@
     } catch (e) { msg.className = "error"; msg.textContent = "❌ " + e.message; }
   }
 
+  // Pinta avisos informativos (otros eventos que se pisan en hora) arriba del
+  // panel de conflictos reasignables, sin pisarlo.
+  function renderLimpiezaAvisos(avisos) {
+    if (!avisos || !avisos.length) return;
+    const cont = document.getElementById("fo-conflictos");
+    const html = `<div style="border:1px solid #60a5fa;background:rgba(96,165,250,.1);border-radius:10px;padding:10px;margin:12px 0;">
+        <div style="font-weight:700;color:#1d4ed8;margin-bottom:4px;">ℹ️ Además, a esa hora ya tienen otro evento:</div>
+        ${avisos.map(a => `<div style="font-size:13px;color:#1e3a8a;">• ${a.texto}</div>`).join("")}
+      </div>`;
+    cont.insertAdjacentHTML("afterbegin", html);
+  }
+
+  // Limpieza especial: siempre UNA fecha. La detección de conflictos (solape de
+  // hora) la hace el SERVIDOR: si responde status "conflictos", mostramos el panel
+  // de reemplazo; cuando el admin resuelve, reenviamos con las resoluciones.
+  async function crearLimpiezaEspecial() {
+    const msg = document.getElementById("fo-msg");
+    const inicio    = leerHoraSelect("fo-inicio-h", "fo-inicio-m");
+    const fin       = leerHoraSelect("fo-fin-h", "fo-fin-m");
+    const dir       = document.getElementById("fo-dir").value.trim();
+    const nota      = document.getElementById("fo-nota").value.trim();
+    const materiales = document.getElementById("fo-materiales").value.trim();
+    const servicio  = (document.getElementById("fo-servicio").value || "").split("||")[1] || "";
+    const fecha     = isoToDMY(document.getElementById("fo-fecha").value);
+    const empleados = Array.from(document.querySelectorAll(".fo-emp-chk:checked")).map(c => c.value);
+    if (!document.getElementById("fo-servicio").value) { msg.className = "error"; msg.textContent = "Elegí el servicio."; return; }
+    if (!fecha)            { msg.className = "error"; msg.textContent = "Elegí la fecha."; return; }
+    if (!inicio || !fin)   { msg.className = "error"; msg.textContent = "Poné horario desde y hasta."; return; }
+    if (!dir)              { msg.className = "error"; msg.textContent = "Poné la dirección."; return; }
+    if (!nota)             { msg.className = "error"; msg.textContent = "Escribí qué hay que hacer."; return; }
+    if (!empleados.length) { msg.className = "error"; msg.textContent = "Elegí al menos un empleado."; return; }
+
+    const sig = fecha + "|" + empleados.slice().sort().join(",") + "|" + inicio + "-" + fin;
+    const cont = document.getElementById("fo-conflictos");
+    const editando = !!finalObraEditId;
+    const params = {
+      action: editando ? "adminEditarFinalObra" : "adminCrearFinalObra",
+      admin: currentUser, hash: currentHash,
+      fecha, inicio, fin, direccion: dir, nota, materiales, servicio, tipo: "Limpieza especial",
+      empleados: empleados.join("|")
+    };
+    if (editando) params.id = finalObraEditId;
+
+    // ¿Ya hay un panel de conflictos vigente para estos mismos datos? Entonces
+    // leemos las resoluciones; si no, vamos sin ellas y dejamos que el server avise.
+    const panelVigente = sig === foConflictSig && cont.querySelector(".fo-conflict-sel");
+    if (panelVigente) {
+      const res = leerFinalResoluciones();
+      if (res.incompleto) { msg.className = "error"; msg.textContent = "Te falta resolver algún servicio en conflicto."; cont.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
+      params.resoluciones = JSON.stringify(res.list);
+    }
+
+    msg.className = "success"; msg.textContent = "Guardando...";
+    try {
+      const j = await fetchJson(params);
+      if (j.status === "conflictos") {
+        renderFinalConflictos(j.conflictos || [], empleados);
+        renderLimpiezaAvisos(j.avisos);
+        foConflictSig = sig;
+        msg.className = "error";
+        msg.textContent = "⚠️ A esa hora ya tienen trabajo asignado. Resolvé abajo (dejar al titular, no hacerlo o reemplazar) y volvé a tocar el botón.";
+        cont.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
+      if (j.status !== "ok") { msg.className = "error"; msg.textContent = j.message || "No se pudo."; return; }
+      adminFinalesCache = null;
+      if (editando) { cancelarEdicionFinal(); }
+      else { limpiarConflictosFinal(); }
+      const msg2 = document.getElementById("fo-msg");
+      msg2.className = "success";
+      msg2.textContent = editando ? "✅ Cambios guardados." : "✅ Limpieza especial programada.";
+      loadAdminFinales();
+    } catch (e) { msg.className = "error"; msg.textContent = "❌ " + e.message; }
+  }
+
   async function loadAdminFinales() {
     const el = document.getElementById("admin-finales-list");
     el.innerHTML = `<div class="hist-loading">⏳ Cargando...</div>`;
@@ -7232,6 +7389,7 @@
             <div class="hr-serv">📅 ${fechaConDia(r.fecha)} · ${hora24(r.inicio)}–${hora24(r.fin)}${pasado ? " · (pasado)" : ""}</div>
             <div class="hr-hora">👥 ${(r.empleados || []).join(", ")}</div>
             ${r.nota ? `<div class="hr-hora">📝 ${r.nota}</div>` : ""}
+            ${r.materiales ? `<div class="hr-hora">🧰 ${r.materiales}</div>` : ""}
           </div>
           <div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;">
             <button class="btn-mini btn-cambiar" style="margin:0;" onclick="editarFinalObra('${r.id}')">✏️ Editar</button>
@@ -7246,9 +7404,10 @@
 
       // Evento de una sola fecha: tarjeta directa.
       if (items.length === 1) {
+        const servTxt = items[0].servicio ? ` · ${items[0].servicio}` : "";
         return `
         <div class="hist-day" style="margin-bottom:14px;">
-          <div class="hist-day-label">${info.icon} ${info.label} · 📍 ${g.dir}</div>
+          <div class="hist-day-label">${info.icon} ${info.label}${servTxt} · 📍 ${g.dir}</div>
           ${filaFecha(items[0])}
         </div>`;
       }
