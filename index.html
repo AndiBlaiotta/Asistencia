@@ -6375,9 +6375,9 @@
     const dlHtml = `
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
         ${servDomDia !== ""
-          ? `<button class="btn btn-primary" onclick="descargarDiaCSV()">⬇️ Descargar ${DIAS_SEMANA[+servDomDia]} (por horario)</button>`
-          : `<button class="btn btn-primary" onclick="descargarServiciosCSV()">⬇️ Descargar planilla (CSV)</button>`}
-        <button class="btn btn-cambiar" onclick="descargarSemanaCSV()">⬇️ Semana completa (por día y horario)</button>
+          ? `<button class="btn btn-primary" onclick="planillaServiciosPDF('dia')">🧾 Descargar ${DIAS_SEMANA[+servDomDia]} (PDF)</button>`
+          : `<button class="btn btn-primary" onclick="planillaServiciosPDF('todos')">🧾 Descargar planilla (PDF)</button>`}
+        <button class="btn btn-cambiar" onclick="planillaServiciosPDF('semana')">🧾 Semana completa (PDF)</button>
       </div>`;
 
     let totalHtml, cuerpo;
@@ -6436,65 +6436,116 @@
     el.innerHTML = selectorHtml + totalHtml + dlHtml + cuerpo;
   }
 
-  function descargarServiciosCSV() {
-    let rows;
-    if (servDomEmp) {
-      rows = [["Empleado", "Servicio", "Domicilio", "Horario"]];
-      const servs = (SERVICIOS[servDomEmp] || []).slice().sort((a, b) => a.nombre.localeCompare(b.nombre));
-      const haceDeptos = DEPTOS_PERSONAS.indexOf(servDomEmp) !== -1 && (servDomDeptos || []).length;
-      if (!servs.length && !haceDeptos) rows.push([servDomEmp, "Sin servicios asignados", "", ""]);
-      else servs.forEach(s => rows.push([servDomEmp, s.nombre, domicilioDe(s), s.horario ? s.horario.texto : ""]));
-      if (haceDeptos) (servDomDeptos || []).forEach(e => rows.push([
-        servDomEmp, "Deptos temporarios (" + e.deptos.map(d => d.depto).join(", ") + ")", e.nombre, ""
-      ]));
+  // Genera la planilla de servicios en PDF (abre ventana imprimible → "Guardar
+  // como PDF", igual que los remitos). modo: "todos" (listado general alfabético),
+  // "dia" (hoja de ruta del día elegido por horario) o "semana" (los 7 días).
+  function planillaServiciosPDF(modo) {
+    const quien = servDomEmp || "Todos los empleados";
+    const colsRuta = [
+      { l: "Hora", w: "16mm", c: true }, { l: "Servicio", w: "40mm" },
+      { l: "Domicilio" }, { l: "Empleado/s", w: "42mm" }, { l: "Horario", w: "40mm" },
+    ];
+    let subtitulo, columnas, secciones;
+
+    if (modo === "dia") {
+      if (servDomDia === "") return;
+      const dow = +servDomDia;
+      columnas = colsRuta;
+      subtitulo = `${quien} · ${DIAS_SEMANA[dow]} · ordenado por horario`;
+      secciones = [{ titulo: DIAS_SEMANA[dow],
+        rows: serviciosDelDia(dow, servDomEmp).map(r => [r.inicio, r.nombre, r.dir, r.personas.join(", "), r.texto]) }];
+    } else if (modo === "semana") {
+      columnas = colsRuta;
+      subtitulo = `${quien} · semana completa · ordenado por horario`;
+      secciones = [1, 2, 3, 4, 5, 6, 0].map(dow => ({ titulo: DIAS_SEMANA[dow],
+        rows: serviciosDelDia(dow, servDomEmp).map(r => [r.inicio, r.nombre, r.dir, r.personas.join(", "), r.texto]) }));
     } else {
-      // Por servicio único: una fila por servicio, con las personas que lo hacen.
-      rows = [["Servicio", "Domicilio", "Personas", "Horarios"]];
-      serviciosUnicos().forEach(u => rows.push([
-        u.nombre, u.dir,
-        u.personas.map(p => p.empleado).join(" / "),
-        u.personas.map(p => p.horario).filter(Boolean).join(" / ")
-      ]));
-      (servDomDeptos || []).forEach(e => rows.push([
-        "Deptos temporarios", e.nombre, e.cliente || "",
-        "Deptos: " + e.deptos.map(d => d.depto).join(", ")
-      ]));
+      // Listado general (alfabético), un servicio por fila.
+      columnas = [{ l: "Servicio", w: "45mm" }, { l: "Domicilio" }, { l: "Personas", w: "42mm" }, { l: "Horarios", w: "45mm" }];
+      subtitulo = `${quien} · listado general`;
+      let rows;
+      if (servDomEmp) {
+        const servs = (SERVICIOS[servDomEmp] || []).slice().sort((a, b) => a.nombre.localeCompare(b.nombre));
+        rows = servs.map(s => [s.nombre, domicilioDe(s), servDomEmp, s.horario ? s.horario.texto : ""]);
+        if (DEPTOS_PERSONAS.indexOf(servDomEmp) !== -1) (servDomDeptos || []).forEach(e =>
+          rows.push(["Deptos temporarios (" + e.deptos.map(d => d.depto).join(", ") + ")", e.nombre, servDomEmp, ""]));
+      } else {
+        rows = serviciosUnicos().map(u => [u.nombre, u.dir, u.personas.map(p => p.empleado).join(", "),
+          u.personas.map(p => p.horario).filter(Boolean).join(" · ")]);
+        (servDomDeptos || []).forEach(e => rows.push(["Deptos temporarios", e.nombre, e.cliente || "",
+          "Deptos: " + e.deptos.map(d => d.depto).join(", ")]));
+      }
+      secciones = [{ titulo: "Servicios", rows }];
     }
-    bajarCSV(rows, `servicios_y_domicilios${servDomEmp ? "_" + servDomEmp.replace(/\s+/g, "-") : ""}.csv`);
+
+    const html = planillaServiciosHtml({ subtitulo, columnas, secciones, logo: location.origin + "/trapo-logo.png" });
+    const w = window.open("", "_blank");
+    if (!w) { alert("El navegador bloqueó la ventana. Permití pop-ups para generar el PDF."); return; }
+    w.document.open(); w.document.write(html); w.document.close();
   }
 
-  // Descarga un arreglo de filas como CSV (BOM + CRLF, campos escapados).
-  function bajarCSV(rows, nombre) {
-    const csv = "﻿" + rows.map(row => row.map(csvCampo).join(",")).join("\r\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = nombre;
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }
-
-  // Descarga la hoja de ruta de UN día (el seleccionado), ordenada por horario.
-  function descargarDiaCSV() {
-    if (servDomDia === "") return;
-    const dow = +servDomDia;
-    const rows = [["Día", "Hora", "Servicio", "Domicilio", "Empleado(s)", "Horario"]];
-    const route = serviciosDelDia(dow, servDomEmp);
-    if (!route.length) rows.push([DIAS_SEMANA[dow], "", "Sin servicios ese día", "", servDomEmp || "", ""]);
-    else route.forEach(r => rows.push([DIAS_SEMANA[dow], r.inicio, r.nombre, r.dir, r.personas.join(" / "), r.texto]));
-    bajarCSV(rows, `ruta_${DIAS_SEMANA[dow].toLowerCase()}${servDomEmp ? "_" + servDomEmp.replace(/\s+/g, "-") : ""}.csv`);
-  }
-
-  // Descarga la semana completa: por cada día (Lun→Dom), los servicios ordenados
-  // por horario, con una columna Día. Respeta el filtro de empleado si hay uno.
-  function descargarSemanaCSV() {
-    const rows = [["Día", "Hora", "Servicio", "Domicilio", "Empleado(s)", "Horario"]];
-    [1, 2, 3, 4, 5, 6, 0].forEach(dow => {
-      const route = serviciosDelDia(dow, servDomEmp);
-      route.forEach(r => rows.push([DIAS_SEMANA[dow], r.inicio, r.nombre, r.dir, r.personas.join(" / "), r.texto]));
-    });
-    bajarCSV(rows, `servicios_semana_por_horario${servDomEmp ? "_" + servDomEmp.replace(/\s+/g, "-") : ""}.csv`);
+  // Arma el HTML imprimible (A4) de la planilla: encabezado con logo + una tabla
+  // por sección (día / listado). columnas = [{l, w?, c?}]; secciones = [{titulo, rows:[[celdas]]}].
+  function planillaServiciosHtml(d) {
+    const hoy = new Date();
+    const p2 = n => String(n).padStart(2, "0");
+    const fecha = `${p2(hoy.getDate())}/${p2(hoy.getMonth() + 1)}/${hoy.getFullYear()}`;
+    const ths = d.columnas.map(c => `<th${c.w ? ` style="width:${c.w}"` : ""}>${escHtml(c.l)}</th>`).join("");
+    const bloques = d.secciones.map(sec => {
+      const cuerpo = sec.rows.length
+        ? sec.rows.map(row => `<tr>${row.map((cell, i) =>
+            `<td${d.columnas[i] && d.columnas[i].c ? ' class="c"' : ""}>${escHtml(cell)}</td>`).join("")}</tr>`).join("")
+        : `<tr><td colspan="${d.columnas.length}" class="vacio">— sin servicios —</td></tr>`;
+      return `<div class="sec">
+        <div class="sec-t">${escHtml(sec.titulo)} <span class="sec-n">· ${sec.rows.length} ${sec.rows.length === 1 ? "servicio" : "servicios"}</span></div>
+        <table><thead><tr>${ths}</tr></thead><tbody>${cuerpo}</tbody></table>
+      </div>`;
+    }).join("");
+    return `<!doctype html><html lang="es"><head><meta charset="utf-8">
+<title>Servicios y domicilios</title>
+<style>
+  :root{ --azul:#1b9dd9; --azuld:#1668a0; --tinta:#1a1a1a; }
+  *{ box-sizing:border-box; margin:0; padding:0; }
+  html,body{ background:#e9eef2; }
+  body{ font-family:'Segoe UI',system-ui,sans-serif; color:var(--tinta); }
+  .barra{ position:sticky; top:0; display:flex; gap:10px; justify-content:center; padding:12px; background:#0f172a; z-index:9; }
+  .barra button{ font:600 14px/1 system-ui; padding:10px 16px; border-radius:8px; border:0; cursor:pointer; }
+  .b1{ background:var(--azul); color:#fff; } .b2{ background:#334155; color:#fff; }
+  .hoja{ width:210mm; margin:16px auto; background:#fff; padding:16mm 14mm; box-shadow:0 6px 30px rgba(0,0,0,.18); }
+  .top{ display:flex; justify-content:space-between; align-items:flex-start; border-bottom:3px solid var(--azul); padding-bottom:8px; margin-bottom:12px; }
+  .logo{ width:52mm; height:auto; }
+  .titulo{ font-size:24px; font-weight:800; color:var(--azuld); letter-spacing:.02em; }
+  .sub{ font-size:13px; color:#475569; margin-top:2px; }
+  .fecha{ font-size:12px; color:#64748b; text-align:right; }
+  .sec{ margin-top:14px; break-inside:avoid; }
+  .sec-t{ font-size:15px; font-weight:800; color:var(--azuld); background:#eaf6fc; padding:6px 10px; border-left:4px solid var(--azul); }
+  .sec-n{ font-weight:500; color:#64748b; font-size:12px; }
+  table{ width:100%; border-collapse:collapse; margin-top:4px; }
+  th,td{ border:1px solid #cbd5e1; padding:5px 8px; font-size:12px; text-align:left; vertical-align:top; }
+  th{ background:#f1f5f9; font-weight:700; font-size:11px; text-transform:uppercase; letter-spacing:.03em; }
+  td.c{ text-align:center; font-weight:700; }
+  tbody tr:nth-child(even) td{ background:#f8fafc; }
+  .vacio{ color:#94a3b8; font-style:italic; text-align:center; }
+  @media print{ .barra{ display:none; } html,body{ background:#fff; } .hoja{ margin:0; box-shadow:none; width:auto; } @page{ size:A4; margin:12mm; } }
+</style></head><body>
+  <div class="barra">
+    <button class="b1" onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>
+    <button class="b2" onclick="window.close()">Cerrar</button>
+  </div>
+  <div class="hoja">
+    <div class="top">
+      <div>
+        <div class="titulo">Servicios y domicilios</div>
+        <div class="sub">${escHtml(d.subtitulo)}</div>
+      </div>
+      <div>
+        <img class="logo" src="${d.logo}" alt="TRAPO" onerror="this.style.display='none'">
+        <div class="fecha">Emitido ${fecha}</div>
+      </div>
+    </div>
+    ${bloques}
+  </div>
+</body></html>`;
   }
 
   // ---------- CARGAR FICHADA (acceso directo, admin) ----------
