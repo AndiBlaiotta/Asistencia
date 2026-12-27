@@ -235,6 +235,7 @@ const FERIADOS = [
   "03/04/2026", "01/05/2026", "25/05/2026", "15/06/2026", "20/06/2026",
   "09/07/2026", "17/08/2026", "12/10/2026", "09/11/2026", "11/11/2026",
   "23/11/2026", "08/12/2026", "25/12/2026",
+  "01/01/2027",
 ];
 const FERIADOS_SET: Record<number, boolean> = (() => {
   const s: Record<number, boolean> = {};
@@ -245,6 +246,18 @@ const FERIADOS_SET: Record<number, boolean> = (() => {
   return s;
 })();
 const esFeriado = (fechaInt: number) => !!FERIADOS_SET[fechaInt];
+// Servicios de deptos (edificios temporarios): se limpian igual en feriados, así
+// que una falta ahí NO se justifica sola. (Hoy ninguno está en HORARIOS —se fichan
+// por edificio aparte— pero lo dejamos a prueba de futuro.)
+const EDIFICIOS_DEPTO_SET: Record<string, boolean> = (() => {
+  const s: Record<string, boolean> = {};
+  CLIENTE_EDIFICIOS.forEach((e) => { s[e.nombre] = true; });
+  return s;
+})();
+function esServicioDepto(servicio: string): boolean {
+  const s = (servicio || "").toString();
+  return !!EDIFICIOS_DEPTO_SET[s] || s.indexOf("Depto ") === 0 || s.indexOf("Deptos") === 0;
+}
 
 // Copia mutable = base + overrides (editados desde la app). refreshHorarios() la
 // rearma por request desde la tabla horarios_override (cacheada 60s). Si la tabla no
@@ -281,6 +294,10 @@ const SERVICIOS_COMPARTIDOS: Record<string, boolean> = (() => {
   return set;
 })();
 const CLASIF_FERIADO_DECIDIR = "Feriado (a decidir)";
+// Falta ANULADA por el admin (ej. un feriado que el sistema no conoce). NO se
+// borra la fila: queda como tombstone para que detectarAusencias NO la vuelva a
+// crear (la persona sigue sin fichar ese día). Se oculta en todas las vistas.
+const CLASIF_ANULADA = "Anulada";
 
 // Hashes viejos (SHA-256): fallback de migración (ya públicos en git).
 const LEGACY_HASH: Record<string, string> = {
@@ -998,8 +1015,12 @@ async function detectarAusencias(empleado: string) {
       if (entradaSet[key]) return;
       if (existentes[key]) return;
       existentes[key] = true;
-      const clasif = esFeriadoDecidir(servicio, fi) ? CLASIF_FERIADO_DECIDIR : "Sin clasificar";
-      nuevas.push({ app_id: uuid8(), empleado, fecha: fechaStr, servicio, motivo: "", clasificacion: clasif, detectada: now, clasificada: "" });
+      // En feriado la falta nace JUSTIFICADA por defecto (nadie trabaja), salvo en
+      // servicios de deptos (se limpian igual). El admin puede recategorizar a mano.
+      const clasif = (esFeriado(fi) && !esServicioDepto(servicio))
+        ? "Justificada"
+        : (esFeriadoDecidir(servicio, fi) ? CLASIF_FERIADO_DECIDIR : "Sin clasificar");
+      nuevas.push({ app_id: uuid8(), empleado, fecha: fechaStr, servicio, motivo: "", clasificacion: clasif, detectada: now, clasificada: (clasif === "Justificada" ? now : "") });
     });
   }
   if (nuevas.length) await supaInsert("ausencias", nuevas);
@@ -1195,6 +1216,7 @@ async function novedadesDe(empleado: string) {
   const trabajados = Object.keys(diasTrab).map((f) => ({ fecha: f, minutos: realMin[fechaAInt(f)] || 0 }));
   // Ausencias (clasificación + motivo, para la columna "Observaciones" de la planilla).
   const ausencias = (await supaSelect("ausencias", `empleado=eq.${eq(empleado)}&select=fecha,clasificacion,motivo`))
+    .filter((r) => (r.clasificacion || "").toString() !== CLASIF_ANULADA)
     .map((r) => ({ fecha: (r.fecha || "").toString(), clasificacion: (r.clasificacion || "").toString(), motivo: (r.motivo || "").toString() }));
   return { dias, trabajados, ausencias };
 }
@@ -2138,6 +2160,7 @@ Deno.serve(async (req) => {
       auslist.forEach((r) => {
         const fstr = (r.fecha || "").toString();
         if (!enRango(fstr)) return;
+        if ((r.clasificacion || "") === CLASIF_ANULADA) return;
         events.push({ id: (r.app_id || "").toString(), empleado: (r.empleado || "").toString(), fecha: fstr, tipo: "falta",
           titulo: (r.servicio || "") + (r.clasificacion ? " · " + r.clasificacion : ""), allDay: true });
       });
@@ -2561,7 +2584,7 @@ Deno.serve(async (req) => {
       // Las de feriado "a decidir" NO se le muestran al empleado hasta que el admin
       // resuelva (no es su falta todavía; si el admin rechaza pasa a injustificada y ahí sí).
       const records = (await supaSelect("ausencias", `empleado=eq.${eq(p.empleado)}&order=id&select=app_id,fecha,servicio,motivo,clasificacion`))
-        .filter((r) => (r.clasificacion || "") !== CLASIF_FERIADO_DECIDIR)
+        .filter((r) => (r.clasificacion || "") !== CLASIF_FERIADO_DECIDIR && (r.clasificacion || "") !== CLASIF_ANULADA)
         .map((r) => ({ id: r.app_id, fecha: r.fecha, servicio: r.servicio, motivo: r.motivo, clasificacion: r.clasificacion }))
         .reverse();
       return jsonOut({ status: "ok", records });
@@ -2581,6 +2604,7 @@ Deno.serve(async (req) => {
       if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
       await Promise.all(EMPLEADOS.map((e) => detectarAusencias(e)));
       const records = (await supaSelect("ausencias", "order=id&select=app_id,empleado,fecha,servicio,motivo,clasificacion"))
+        .filter((r) => (r.clasificacion || "") !== CLASIF_ANULADA)
         .map((r) => ({ id: r.app_id, empleado: r.empleado, fecha: r.fecha, servicio: r.servicio, motivo: r.motivo, clasificacion: r.clasificacion }))
         .reverse();
       return jsonOut({ status: "ok", records });
@@ -2601,7 +2625,8 @@ Deno.serve(async (req) => {
       if (!(await checkAdmin(p.admin, p.hash))) return jsonOut({ status: "error", message: "No autorizado" });
       const existe = await supaSelect("ausencias", `app_id=eq.${eq(p.id)}&select=id&limit=1`);
       if (!existe.length) return jsonOut({ status: "error", message: "Falta no encontrada" });
-      await supaDelete("ausencias", `app_id=eq.${eq(p.id)}`);
+      // Tombstone: marcar "Anulada" (no borrar), si no detectarAusencias la recrea.
+      await supaUpdate("ausencias", `app_id=eq.${eq(p.id)}`, { clasificacion: CLASIF_ANULADA, clasificada: fechaHoraHoy() });
       return jsonOut({ status: "ok" });
     }
 
