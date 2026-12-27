@@ -6251,10 +6251,12 @@
   // horario (sale de SERVICIOS, config del front). Filtrable por empleado y
   // descargable como CSV. No pega contra el backend.
   let servDomEmp = ""; // "" = todos
+  let servDomDia = ""; // "" = todos los días; "0".."6" = getDay (hoja de ruta por día, ordenada por hora)
   let servDomDeptos = null; // edificios de deptos temporarios (del backend); null = aún no cargado
 
   async function openAdminServiciosDom() {
     servDomEmp = "";
+    servDomDia = "";
     adminShowStep("serviciosdom");
     renderAdminServiciosDom();                       // pinta lo de SERVICIOS enseguida
     if (servDomDeptos === null) {
@@ -6269,6 +6271,32 @@
   function onServDomFiltro() {
     servDomEmp = document.getElementById("servdom-emp").value;
     renderAdminServiciosDom();
+  }
+  function onServDomDiaFiltro() {
+    servDomDia = document.getElementById("servdom-dia").value;
+    renderAdminServiciosDom();
+  }
+
+  // Hoja de ruta de un día: servicios que se hacen ese día (según starts[dow]),
+  // ordenados por hora de inicio. Dedup por servicio+hora (los compartidos juntan
+  // a sus personas). Excluye pausados y los sin horario fijo. empFiltro = "" todos.
+  function serviciosDelDia(dow, empFiltro) {
+    const map = {};
+    const toMin = h => { const m = /(\d{1,2}):(\d{2})/.exec(h || ""); return m ? (+m[1] * 60 + +m[2]) : 9999; };
+    Object.keys(SERVICIOS).forEach(emp => {
+      if (empFiltro && emp !== empFiltro) return;
+      (SERVICIOS[emp] || []).forEach(s => {
+        if (s.pausado) return;
+        if (!servicioActivoHoy(s)) return;   // respeta altas futuras (arranca dd/mm)
+        const starts = s.horario && s.horario.starts;
+        if (!starts || !starts[dow]) return;
+        const inicio = starts[dow];
+        const k = s.nombre + "|" + inicio;
+        if (!map[k]) map[k] = { nombre: s.nombre, dir: domicilioDe(s), inicio, texto: (s.horario && s.horario.texto) || "", personas: [] };
+        map[k].personas.push(emp);
+      });
+    });
+    return Object.values(map).sort((a, b) => toMin(a.inicio) - toMin(b.inicio) || a.nombre.localeCompare(b.nombre));
   }
 
   // Domicilio a mostrar: la dirección real, o "Dirección variable" si el
@@ -6329,6 +6357,7 @@
     const empleados = Object.keys(SERVICIOS).sort((a, b) => a.localeCompare(b));
     if (servDomEmp && empleados.indexOf(servDomEmp) === -1) servDomEmp = "";
 
+    const ordenDias = [1, 2, 3, 4, 5, 6, 0];
     const selectorHtml = `
       <div class="filtro-bar">
         <label for="servdom-emp">Empleado</label>
@@ -6336,12 +6365,42 @@
           <option value="">Todos los empleados</option>
           ${empleados.map(e => `<option value="${e}"${e === servDomEmp ? " selected" : ""}>${e}</option>`).join("")}
         </select>
+        <label for="servdom-dia" style="margin-left:10px;">Día</label>
+        <select id="servdom-dia" onchange="onServDomDiaFiltro()">
+          <option value="">Todos los días</option>
+          ${ordenDias.map(n => `<option value="${n}"${String(n) === servDomDia ? " selected" : ""}>${DIAS_SEMANA[n]}</option>`).join("")}
+        </select>
       </div>`;
 
-    const dlHtml = `<button class="btn btn-primary" style="margin-bottom:12px;" onclick="descargarServiciosCSV()">⬇️ Descargar planilla (CSV)</button>`;
+    const dlHtml = `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+        ${servDomDia !== ""
+          ? `<button class="btn btn-primary" onclick="descargarDiaCSV()">⬇️ Descargar ${DIAS_SEMANA[+servDomDia]} (por horario)</button>`
+          : `<button class="btn btn-primary" onclick="descargarServiciosCSV()">⬇️ Descargar planilla (CSV)</button>`}
+        <button class="btn btn-cambiar" onclick="descargarSemanaCSV()">⬇️ Semana completa (por día y horario)</button>
+      </div>`;
 
     let totalHtml, cuerpo;
-    if (servDomEmp) {
+    if (servDomDia !== "") {
+      // Hoja de ruta de un día concreto, ordenada por hora de inicio (respeta el
+      // filtro de empleado si hay uno).
+      const dow = +servDomDia;
+      const route = serviciosDelDia(dow, servDomEmp);
+      totalHtml = `<div class="filtro-total"><b>${route.length}</b> ${route.length === 1 ? "servicio" : "servicios"} el ${DIAS_SEMANA[dow]}${servDomEmp ? " · " + servDomEmp : ""} · orden por horario</div>`;
+      cuerpo = `
+        <div class="hist-day">
+          <div class="hist-day-label">🕐 ${DIAS_SEMANA[dow]} · por horario</div>
+          ${route.length ? route.map(r => `
+            <div class="hist-row">
+              <div>
+                <div class="hr-serv"><span style="color:#4f46e5;font-weight:800;">${r.inicio}</span> · ${r.nombre}</div>
+                <div class="hr-hora">📍 ${r.dir}</div>
+                <div class="hr-hora" style="color:#4f46e5;font-weight:600;">👤 ${r.personas.join(", ")}${r.texto ? ` · 🕐 ${r.texto}` : ""}</div>
+              </div>
+            </div>`).join("")
+            : `<div class="hist-row"><div><div class="hr-hora" style="color:var(--gray);font-weight:600;">Sin servicios ese día${servDomEmp ? " para " + servDomEmp : ""}.</div></div></div>`}
+        </div>`;
+    } else if (servDomEmp) {
       // Filtrado por un empleado: se listan SUS servicios. Si además hace los
       // deptos temporarios (DEPTOS_PERSONAS), se agrega el bloque de deptos.
       const servs = (SERVICIOS[servDomEmp] || []).slice().sort((a, b) => a.nombre.localeCompare(b.nombre));
@@ -6401,14 +6460,41 @@
         "Deptos: " + e.deptos.map(d => d.depto).join(", ")
       ]));
     }
+    bajarCSV(rows, `servicios_y_domicilios${servDomEmp ? "_" + servDomEmp.replace(/\s+/g, "-") : ""}.csv`);
+  }
+
+  // Descarga un arreglo de filas como CSV (BOM + CRLF, campos escapados).
+  function bajarCSV(rows, nombre) {
     const csv = "﻿" + rows.map(row => row.map(csvCampo).join(",")).join("\r\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `servicios_y_domicilios${servDomEmp ? "_" + servDomEmp.replace(/\s+/g, "-") : ""}.csv`;
+    a.download = nombre;
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     URL.revokeObjectURL(url);
+  }
+
+  // Descarga la hoja de ruta de UN día (el seleccionado), ordenada por horario.
+  function descargarDiaCSV() {
+    if (servDomDia === "") return;
+    const dow = +servDomDia;
+    const rows = [["Día", "Hora", "Servicio", "Domicilio", "Empleado(s)", "Horario"]];
+    const route = serviciosDelDia(dow, servDomEmp);
+    if (!route.length) rows.push([DIAS_SEMANA[dow], "", "Sin servicios ese día", "", servDomEmp || "", ""]);
+    else route.forEach(r => rows.push([DIAS_SEMANA[dow], r.inicio, r.nombre, r.dir, r.personas.join(" / "), r.texto]));
+    bajarCSV(rows, `ruta_${DIAS_SEMANA[dow].toLowerCase()}${servDomEmp ? "_" + servDomEmp.replace(/\s+/g, "-") : ""}.csv`);
+  }
+
+  // Descarga la semana completa: por cada día (Lun→Dom), los servicios ordenados
+  // por horario, con una columna Día. Respeta el filtro de empleado si hay uno.
+  function descargarSemanaCSV() {
+    const rows = [["Día", "Hora", "Servicio", "Domicilio", "Empleado(s)", "Horario"]];
+    [1, 2, 3, 4, 5, 6, 0].forEach(dow => {
+      const route = serviciosDelDia(dow, servDomEmp);
+      route.forEach(r => rows.push([DIAS_SEMANA[dow], r.inicio, r.nombre, r.dir, r.personas.join(" / "), r.texto]));
+    });
+    bajarCSV(rows, `servicios_semana_por_horario${servDomEmp ? "_" + servDomEmp.replace(/\s+/g, "-") : ""}.csv`);
   }
 
   // ---------- CARGAR FICHADA (acceso directo, admin) ----------
