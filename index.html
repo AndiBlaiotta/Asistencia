@@ -578,6 +578,26 @@
     @media (min-width: 1100px) {
       #screen-home, #screen-admin { max-width: 860px; }
     }
+
+    /* Visor de planillas PDF (overlay con iframe). Reemplaza la vieja ventana
+       emergente que no imprimía en el celular: ahora el PDF se arma en un iframe
+       dentro de la misma página y se imprime con contentWindow.print(), que SÍ
+       anda en iOS/Android (patrón react-to-print). */
+    #plOverlay {
+      position: fixed; inset: 0; z-index: 99999;
+      display: flex; flex-direction: column; background: #0f172a;
+    }
+    #plOverlay .pl-bar {
+      flex: 0 0 auto; display: flex; gap: 10px; justify-content: center;
+      padding: 12px; background: #0f172a;
+    }
+    #plOverlay .pl-bar button {
+      font: 600 15px/1 system-ui; padding: 12px 18px;
+      border-radius: 8px; border: 0; cursor: pointer;
+    }
+    #plOverlay .pl-print { background: #1a8fbe; color: #fff; }
+    #plOverlay .pl-close { background: #334155; color: #fff; }
+    #plOverlay .pl-frame { flex: 1 1 auto; width: 100%; border: 0; background: #e9eef2; }
   </style>
 </head>
 <body>
@@ -5066,8 +5086,9 @@
     if (licEstado !== "all")    filt = filt.filter(i => i.estado === licEstado);
     if (licSituacion !== "all") filt = filt.filter(i => licSituacionDe(i) === licSituacion);
     if (licEmpleado !== "all")  filt = filt.filter(i => i.empleado === licEmpleado);
-    // Orden por la fecha en que se PRODUCE la ausencia (ascendente), no por la de solicitud.
-    filt.sort((a, b) => (dmyToInt(licFechaAusencia(a)) || 0) - (dmyToInt(licFechaAusencia(b)) || 0));
+    // Orden por la fecha en que se PRODUCE la ausencia (descendente: la más
+    // reciente arriba, la más antigua al final).
+    filt.sort((a, b) => (dmyToInt(licFechaAusencia(b)) || 0) - (dmyToInt(licFechaAusencia(a)) || 0));
 
     const perEl = document.getElementById("admin-permisos");
     perEl.style.display = "none"; perEl.innerHTML = "";
@@ -6144,6 +6165,37 @@
     URL.revokeObjectURL(url);
   }
 
+  // Visor de planillas imprimibles / guardables como PDF. Recibe un documento
+  // HTML completo (el mismo que antes iba a una ventana emergente) y lo muestra
+  // en un iframe dentro de la página actual, con una barra "Imprimir / Guardar
+  // PDF" y "Cerrar". El botón imprime el iframe con contentWindow.print(): eso
+  // funciona en celular (iOS/Android), a diferencia de window.print() dentro de
+  // un window.open()+document.write(), que era un no-op en el celu.
+  function abrirPlanillaPDF(html) {
+    const prev = document.getElementById("plOverlay");
+    if (prev) prev.remove();
+
+    const ov = document.createElement("div");
+    ov.id = "plOverlay";
+    ov.innerHTML =
+      '<div class="pl-bar">' +
+        '<button type="button" class="pl-print">🖨️ Imprimir / Guardar PDF</button>' +
+        '<button type="button" class="pl-close">Cerrar</button>' +
+      '</div>' +
+      '<iframe class="pl-frame" title="Planilla"></iframe>';
+    document.body.appendChild(ov);
+
+    const frame = ov.querySelector(".pl-frame");
+    const fdoc = frame.contentWindow.document;
+    fdoc.open(); fdoc.write(html); fdoc.close();
+
+    ov.querySelector(".pl-close").addEventListener("click", () => ov.remove());
+    ov.querySelector(".pl-print").addEventListener("click", () => {
+      try { frame.contentWindow.focus(); } catch (e) {}
+      frame.contentWindow.print();
+    });
+  }
+
   // Planilla de novedades como PDF imprimible (mismo estilo/colores de empresa que
   // los otros exports — azul TRAPO). Una banda por empleado con su resumen (días
   // trabajados + ausencias just/injust) y una tabla de novedades; la celda "Tipo"
@@ -6220,10 +6272,6 @@
   .notas{ font-size:12px; color:#475569; margin-top:16px; line-height:1.6; border-top:1px solid var(--linea); padding-top:10px; }
   @media print{ .barra{ display:none; } html,body{ background:#fff; } .hoja{ margin:0; box-shadow:none; max-width:none; } @page{ size:A4; margin:12mm; } }
 </style></head><body>
-  <div class="barra">
-    <button class="b1" onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>
-    <button class="b2" onclick="window.close()">Cerrar</button>
-  </div>
   <div class="hoja">
     <div class="top">
       <img src="${location.origin}/trapo-logo.png" alt="TRAPO" onerror="this.style.display='none'">
@@ -6241,9 +6289,7 @@
   </div>
 </body></html>`;
 
-    const w = window.open("", "_blank");
-    if (!w) { alert("El navegador bloqueó la ventana. Permití pop-ups para generar el PDF."); return; }
-    w.document.open(); w.document.write(html); w.document.close();
+    abrirPlanillaPDF(html);
   }
 
   // ---------- SERVICIOS Y DOMICILIOS (admin) ----------
@@ -6479,9 +6525,7 @@
     }
 
     const html = planillaServiciosHtml({ subtitulo, columnas, secciones, logo: location.origin + "/trapo-logo.png" });
-    const w = window.open("", "_blank");
-    if (!w) { alert("El navegador bloqueó la ventana. Permití pop-ups para generar el PDF."); return; }
-    w.document.open(); w.document.write(html); w.document.close();
+    abrirPlanillaPDF(html);
   }
 
   // Arma el HTML imprimible (A4) de la planilla: encabezado con logo + una tabla
@@ -6528,10 +6572,6 @@
   .vacio{ color:#94a3b8; font-style:italic; text-align:center; }
   @media print{ .barra{ display:none; } html,body{ background:#fff; } .hoja{ margin:0; box-shadow:none; width:auto; } @page{ size:A4; margin:12mm; } }
 </style></head><body>
-  <div class="barra">
-    <button class="b1" onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>
-    <button class="b2" onclick="window.close()">Cerrar</button>
-  </div>
   <div class="hoja">
     <div class="top">
       <div>
@@ -8472,9 +8512,7 @@
     const p2 = n => String(n).padStart(2, "0");
     const fecha = `${p2(hoy.getDate())}/${p2(hoy.getMonth() + 1)}/${hoy.getFullYear()}`;
     const html = remitoHtml({ fecha, nombre: dueno, items, total, logo: location.origin + "/trapo-logo.png" });
-    const w = window.open("", "_blank");
-    if (!w) { alert("El navegador bloqueó la ventana. Permití pop-ups para generar el remito."); return; }
-    w.document.open(); w.document.write(html); w.document.close();
+    abrirPlanillaPDF(html);
   }
 
   function remitoHtml(d) {
@@ -8528,10 +8566,6 @@
   .pie .bot{ background:var(--azuld); color:#fff; text-align:center; padding:7px; font-size:14px; }
   @media print{ .barra{ display:none; } body,html{ background:#fff; } .hoja{ margin:0; box-shadow:none; width:auto; min-height:auto; } @page{ size:A4; margin:0; } }
 </style></head><body>
-  <div class="barra">
-    <button class="b1" onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>
-    <button class="b2" onclick="window.close()">Cerrar</button>
-  </div>
   <div class="hoja">
     <div class="dots" style="top:12mm;left:14mm;">${'<i></i>'.repeat(18)}</div>
     <div class="top">
@@ -8818,10 +8852,6 @@
   table.t tr.pend td{ background:#f1f8fb; font-weight:600; }
   @media print{ .barra{ display:none; } html,body{ background:#fff; } .hoja{ margin:0; box-shadow:none; max-width:none; } @page{ size:A4; margin:12mm; } }
 </style></head><body>
-  <div class="barra">
-    <button class="b1" onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>
-    <button class="b2" onclick="window.close()">Cerrar</button>
-  </div>
   <div class="hoja">
     <div class="top">
       <img src="${location.origin}/trapo-logo.png" alt="TRAPO" onerror="this.style.display='none'">
@@ -8837,9 +8867,7 @@
   </div>
 </body></html>`;
 
-    const w = window.open("", "_blank");
-    if (!w) { alert("El navegador bloqueó la ventana. Permití pop-ups para generar el PDF."); return; }
-    w.document.open(); w.document.write(html); w.document.close();
+    abrirPlanillaPDF(html);
   }
 
   // Oculta la cantidad cuando el estado elegido es "disponible".
@@ -8954,10 +8982,6 @@
   .serv-info{ font-size:12px; color:#475569; padding:5px 11px 7px; line-height:1.5; }
   @media print{ .barra{ display:none; } html,body{ background:#fff; } .hoja{ margin:0; box-shadow:none; max-width:none; } @page{ size:A4; margin:12mm; } }
 </style></head><body>
-  <div class="barra">
-    <button class="b1" onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>
-    <button class="b2" onclick="window.close()">Cerrar</button>
-  </div>
   <div class="hoja">
     <div class="top">
       <img src="${location.origin}/trapo-logo.png" alt="TRAPO" onerror="this.style.display='none'">
@@ -8974,9 +8998,7 @@
   </div>
 </body></html>`;
 
-    const w = window.open("", "_blank");
-    if (!w) { alert("El navegador bloqueó la ventana. Permití pop-ups para generar el PDF."); return; }
-    w.document.open(); w.document.write(html); w.document.close();
+    abrirPlanillaPDF(html);
   }
 
 
