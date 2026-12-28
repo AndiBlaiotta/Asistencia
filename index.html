@@ -6261,10 +6261,16 @@
   .sub{ font-size:14px; color:#475569; margin-bottom:12px; }
   .ref{ background:#eef2f7; border:1px solid var(--linea); border-radius:8px; padding:9px 12px; margin-bottom:16px; font-size:13px; }
   .ref b{ color:#334155; }
-  .emp{ margin-bottom:20px; break-inside:avoid; }
-  .emp-h{ background:var(--azul); color:#fff; font-weight:700; font-size:15px; padding:8px 12px; border-radius:7px 7px 0 0; }
-  .emp-res{ background:#eef6fb; color:var(--azuld); font-size:13px; padding:7px 12px; border:1px solid #d6e6f0; border-top:none; margin-bottom:8px; }
+  /* NO break-inside:avoid en .emp: si un empleado ocupa casi una página entera,
+     forzaba a saltar todo el bloque a la hoja siguiente y dejaba la primera casi
+     vacía. Ahora el bloque fluye; solo evitamos cortar filas sueltas y que el
+     nombre/resumen queden huérfanos al pie de una hoja. */
+  .emp{ margin-bottom:20px; }
+  .emp-h{ background:var(--azul); color:#fff; font-weight:700; font-size:15px; padding:8px 12px; border-radius:7px 7px 0 0; break-after:avoid; }
+  .emp-res{ background:#eef6fb; color:var(--azuld); font-size:13px; padding:7px 12px; border:1px solid #d6e6f0; border-top:none; margin-bottom:8px; break-after:avoid; }
   table.t{ width:100%; border-collapse:collapse; font-size:13px; }
+  table.t tr{ break-inside:avoid; }
+  table.t .th{ break-after:avoid; }
   table.t th,table.t td{ border:1px solid var(--linea); padding:6px 9px; text-align:left; vertical-align:top; }
   table.t .th th{ background:#0a7d5a; color:#fff; font-size:11px; text-transform:uppercase; letter-spacing:.03em; }
   table.t td.c,table.t th.c{ text-align:center; white-space:nowrap; font-variant-numeric:tabular-nums; }
