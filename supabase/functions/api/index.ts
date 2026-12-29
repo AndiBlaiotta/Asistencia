@@ -234,7 +234,9 @@ const FERIADOS = [
   "01/01/2026", "16/02/2026", "17/02/2026", "24/03/2026", "02/04/2026",
   "03/04/2026", "01/05/2026", "25/05/2026", "15/06/2026", "20/06/2026",
   "09/07/2026", "17/08/2026", "12/10/2026", "09/11/2026", "11/11/2026",
-  "23/11/2026", "08/12/2026", "25/12/2026",
+  "23/11/2026",
+  "05/12/2026", // Día del empleado de maestranza (gremial, NO nacional): la empresa lo toma como feriado para todo el equipo.
+  "08/12/2026", "25/12/2026",
   // 2027 — feriados NACIONALES (Ley 27399; trasladables ya con su fecha efectiva).
   // Puentes turísticos 2027 NO incluidos: no decretados aún (agregarlos cuando salgan).
   "01/01/2027", "08/02/2027", "09/02/2027", "24/03/2027", "26/03/2027",
