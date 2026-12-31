@@ -5888,32 +5888,44 @@
   //   situacion (uno de los 5 estados) · horasTrab (min reales) · extra (min aprobados)
   //   · obs (motivo de falta / duración de extras). `st` = filtro de período.
   function novPlanillaRows(r, st) {
-    const ferByF = {}, extraByF = {}, trabByF = {}, ausByF = {};
+    const ferByF = {}, extraByF = {}, trabByF = {}, ausByF = {}, otroByF = {};
     filtrarPeriodo(r.dias || [], st).forEach(d => {
       if (d.tipo === "Feriado") ferByF[d.fecha] = d;
       else if (d.tipo === "Horas extra") extraByF[d.fecha] = (extraByF[d.fecha] || 0) + (d.minutos || 0);
+      else if (d.tipo === "TrabajoOtroLugar") otroByF[d.fecha] = d;
     });
     filtrarPeriodo(r.trabajados || [], st).forEach(t => { trabByF[t.fecha] = t.minutos || 0; });
-    filtrarPeriodo(r.ausencias || [], st).forEach(a => { ausByF[a.fecha] = a; });
+    // Una falta por servicio: puede faltar a más de un lugar el mismo día → junto los servicios.
+    filtrarPeriodo(r.ausencias || [], st).forEach(a => {
+      const cur = ausByF[a.fecha] || { clasificacion: a.clasificacion, servicios: [] };
+      cur.clasificacion = a.clasificacion;            // última gana (comportamiento previo)
+      if (a.servicio) cur.servicios.push(a.servicio);
+      ausByF[a.fecha] = cur;
+    });
 
     const fechas = {};
-    [ferByF, extraByF, trabByF, ausByF].forEach(o => Object.keys(o).forEach(f => fechas[f] = true));
+    [ferByF, extraByF, trabByF, ausByF, otroByF].forEach(o => Object.keys(o).forEach(f => fechas[f] = true));
     return Object.keys(fechas).map(f => {
-      const fer = ferByF[f], trabajo = (f in trabByF), aus = ausByF[f], extra = extraByF[f] || 0;
+      const fer = ferByF[f], trabajo = (f in trabByF), aus = ausByF[f], extra = extraByF[f] || 0, otro = otroByF[f];
       let situacion, horasTrab = 0;
+      const obs = [];
       if (fer) {
         if (fer.trabajado) { situacion = "Feriado trabajado"; horasTrab = fer.minutos || trabByF[f] || 0; }
-        else { situacion = "Feriado no trabajado"; horasTrab = 0; }
+        else { situacion = "Feriado no trabajado"; horasTrab = 0; if (fer.servicio) obs.push("Faltó a: " + fer.servicio); }
+      } else if (otro) {
+        // Faltó a su lugar asignado pero fichó en otro NO asignado → cuenta como trabajado.
+        situacion = "Trabajó"; horasTrab = otro.minutos || trabByF[f] || 0;
+        if (otro.faltoA && otro.faltoA.length) obs.push("Faltó a: " + otro.faltoA.join(", "));
+        if (otro.fichoEn && otro.fichoEn.length) obs.push("Fichó en: " + otro.fichoEn.join(", "));
       } else if (trabajo) {
         situacion = "Trabajó"; horasTrab = trabByF[f] || 0;
       } else if (aus) {
         situacion = aus.clasificacion === "Justificada" ? "Falta justificada"
                   : aus.clasificacion === "Injustificada" ? "Falta injustificada"
                   : "Falta (sin clasificar)";
+        const servs = [...new Set(aus.servicios || [])];
+        if (servs.length) obs.push("Faltó a: " + servs.join(", "));
       } else { situacion = "Trabajó"; }
-      const obs = [];
-      if (aus && aus.motivo) obs.push(aus.motivo);
-      if (fer && !fer.trabajado && fer.servicio) obs.push("Faltó: " + fer.servicio);
       if (extra) obs.push("Extras: " + hhmm(extra) + " hs");
       return { fecha: f, fi: fechaKey(f), situacion, color: NOV_SIT_COLOR[situacion] || "#1a2730",
                horasTrab, extra, obs: obs.join(" · ") };

@@ -932,12 +932,27 @@ async function detectarAusencias(empleado: string) {
   if (start > end) return;
 
   const entradaSet: Record<string, boolean> = {};
+  const entradasPorDia: Record<number, Set<string>> = {};
   (await fichasVals_(empleado)).forEach((r) => {
     if ((r[3] || "").toString() === "Entrada") {
       const fi = fechaAInt(r[0]);
-      if (!isNaN(fi)) entradaSet[(r[1] || "") + "|" + fi] = true;
+      if (!isNaN(fi)) {
+        const serv = (r[1] || "").toString();
+        entradaSet[serv + "|" + fi] = true;
+        (entradasPorDia[fi] = entradasPorDia[fi] || new Set()).add(serv);
+      }
     }
   });
+  // "Trabajó en otro lugar" (decisión de Andi 2026-12-31): ese día fichó en algún
+  // servicio que NO es de sus lugares asignados (HORARIOS) → cubrió / fue a otro
+  // lado. En ese caso la falta a su(s) lugar(es) asignado(s) NO se cuenta: la
+  // planilla lo muestra como "Trabajó" con la obs "Faltó a: … · Fichó en: …".
+  const trabajoEnOtroLugar = (fi: number): boolean => {
+    const s = entradasPorDia[fi];
+    if (!s) return false;
+    for (const serv of s) if (!servHor[serv]) return true;
+    return false;
+  };
   const vacs: number[][] = [];
   (await vacacionesVals_()).forEach((r) => {
     const est = (r[5] || "").toString();
@@ -995,6 +1010,12 @@ async function detectarAusencias(empleado: string) {
       await supaDelete("ausencias", `app_id=eq.${eq(r.app_id)}`);
       continue;
     }
+    // Trabajó en otro lugar ese día → la falta queda excusada: la borramos (no
+    // cuenta). Las ANULADAS quedan como tombstone; no se tocan.
+    if ((r.clasificacion || "").toString() !== CLASIF_ANULADA && !isNaN(fiA) && trabajoEnOtroLugar(fiA)) {
+      await supaDelete("ausencias", `app_id=eq.${eq(r.app_id)}`);
+      continue;
+    }
     // Falta de feriado 2+ ya detectada "Sin clasificar": subirla a "a decidir".
     if ((r.clasificacion || "") === "Sin clasificar" && esFeriadoDecidir(serv, fiA)) {
       await supaUpdate("ausencias", `app_id=eq.${eq(r.app_id)}`, { clasificacion: CLASIF_FERIADO_DECIDIR });
@@ -1009,6 +1030,7 @@ async function detectarAusencias(empleado: string) {
     let enVacas = false;
     for (const [vd, vh] of vacs) if (!isNaN(vd) && !isNaN(vh) && fi >= vd && fi <= vh) { enVacas = true; break; }
     if (enVacas) continue;
+    if (trabajoEnOtroLugar(fi)) continue;  // fue a otro lugar no asignado → la falta no cuenta
     const fechaStr = fmtDMY(d);
     Object.keys(servHor).forEach((servicio) => {
       if (!servHor[servicio][dow]) return;
@@ -1210,6 +1232,33 @@ async function novedadesDe(empleado: string) {
       dias.push({ mes: mesF2, fecha: fstr, fi, servicio: faltan.map((s) => s.servicio).join(", "), tipo: "Feriado", noTrabajado: true, minutos: 0 });
     }
   });
+  // (5) "Trabajó en otro lugar" (decisión de Andi 2026-12-31): faltó a un lugar
+  // asignado pero ese día fichó en otro servicio que NO es de los suyos → NO es
+  // falta (detectarAusencias la suprime). Fila informativa para la planilla:
+  // Situación "Trabajó" + obs "Faltó a: … · Fichó en: …".
+  const servHorN = HORARIOS[empleado] || {};
+  const entradasPorDiaN: Record<number, Set<string>> = {};
+  Object.keys(entradaSet).forEach((k) => {
+    const i = k.lastIndexOf("|");
+    const fi = Number(k.slice(i + 1));
+    if (!isNaN(fi)) (entradasPorDiaN[fi] = entradasPorDiaN[fi] || new Set()).add(k.slice(0, i));
+  });
+  const otroFis: Record<number, boolean> = {};
+  Object.keys(entradasPorDiaN).forEach((fiStr) => {
+    const fi = Number(fiStr);
+    if (fi < pisoN || fi >= hoyIntN || esFeriado(fi)) return;  // feriados se tratan arriba
+    const info = fiInfo[fi];
+    if (!info) return;
+    const servs = serviciosRegularesEnFecha(empleado, info.fecha);
+    if (!servs.length) return;                                  // no tenía agenda → nada que faltar
+    const faltoA = servs.filter((sv) => !entradaSet[sv.servicio + "|" + fi]).map((s) => s.servicio);
+    if (!faltoA.length) return;                                 // hizo todos sus asignados
+    const fichoEn = [...entradasPorDiaN[fi]].filter((serv) => !servHorN[serv]);
+    if (!fichoEn.length) return;                                // no fichó en ningún lugar NO asignado → falta real
+    otroFis[fi] = true;
+    dias.push({ mes: info.mes, fecha: info.fecha, fi, tipo: "TrabajoOtroLugar",
+      faltoA, fichoEn, minutos: realMin[fi] || 0 });
+  });
   dias.sort((a, b) => a.fi - b.fi);
   // Conteo de DÍAS TRABAJADOS reales (fechas distintas con alguna Entrada fichada).
   const diasTrab: Record<string, string> = {}; // fecha -> fecha (dedup)
@@ -1222,9 +1271,10 @@ async function novedadesDe(empleado: string) {
   // Cada día trabajado lleva sus MINUTOS reales (entrada→salida) para la planilla.
   const trabajados = Object.keys(diasTrab).map((f) => ({ fecha: f, minutos: realMin[fechaAInt(f)] || 0 }));
   // Ausencias (clasificación + motivo, para la columna "Observaciones" de la planilla).
-  const ausencias = (await supaSelect("ausencias", `empleado=eq.${eq(empleado)}&select=fecha,clasificacion,motivo`))
+  const ausencias = (await supaSelect("ausencias", `empleado=eq.${eq(empleado)}&select=fecha,servicio,clasificacion,motivo`))
     .filter((r) => (r.clasificacion || "").toString() !== CLASIF_ANULADA)
-    .map((r) => ({ fecha: (r.fecha || "").toString(), clasificacion: (r.clasificacion || "").toString(), motivo: (r.motivo || "").toString() }));
+    .filter((r) => !otroFis[fechaAInt((r.fecha || "").toString())])  // trabajó en otro lugar ese día → no cuenta
+    .map((r) => ({ fecha: (r.fecha || "").toString(), servicio: (r.servicio || "").toString(), clasificacion: (r.clasificacion || "").toString(), motivo: (r.motivo || "").toString() }));
   return { dias, trabajados, ausencias };
 }
 
